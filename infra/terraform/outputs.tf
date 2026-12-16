@@ -1,11 +1,11 @@
 output "pagos_url" {
   description = "Component pey. Base URL printed in the QR (https://<host>/t/<token>)."
-  value       = local.pagos_url
+  value       = local.pagos_public_url
 }
 
 output "pey_webhook_url" {
   description = "Set this URL as the webhook of the API key in portal.pey.mx."
-  value       = "${local.pagos_url}/webhooks/pey"
+  value       = "${local.pagos_api_url}/webhooks/pey"
 }
 
 output "core_url" {

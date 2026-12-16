@@ -30,12 +30,21 @@ variable "domain_name" {
 variable "cloudflare_zone" {
   type        = string
   default     = ""
-  description = "Cloudflare zone that holds domain_name, e.g. nuestrodominio.example. Required when domain_name is set."
+  description = "Cloudflare zone that holds domain_name, e.g. nuestrodominio.example. Required when domain_name or web_domain is set."
 
   validation {
-    condition     = var.domain_name == "" || (var.cloudflare_zone != "" && endswith(var.domain_name, var.cloudflare_zone))
-    error_message = "Set cloudflare_zone to the zone that contains domain_name."
+    condition = alltrue([
+      for host in [var.domain_name, var.web_domain] :
+      host == "" || (var.cloudflare_zone != "" && endswith(host, var.cloudflare_zone))
+    ])
+    error_message = "Set cloudflare_zone to the zone that contains domain_name and web_domain."
   }
+}
+
+variable "web_domain" {
+  type        = string
+  default     = ""
+  description = "Host of the public landing (demo/), e.g. peaje.nuestrodominio.example. Empty does not create it."
 }
 
 # --- Fee schedule (MXN cents) ----------------------------------------------------------------
@@ -73,6 +82,25 @@ variable "exit_grace_minutes" {
 variable "timezone" {
   type    = string
   default = "America/Tijuana"
+}
+
+# --- Demo ---------------------------------------------------------------------------------------
+
+variable "charge_divisor" {
+  type        = number
+  default     = 1
+  description = "Charge this many times less than the fee. 1000 shows $20.00 and charges $0.02. Keep 1 in production."
+
+  validation {
+    condition     = var.charge_divisor >= 1 && floor(var.charge_divisor) == var.charge_divisor
+    error_message = "charge_divisor must be an integer of 1 or more."
+  }
+}
+
+variable "demo_enabled" {
+  type        = bool
+  default     = false
+  description = "Let the public landing issue real tickets with a simulated clock. Never in a real parking lot."
 }
 
 # --- Operations ------------------------------------------------------------------------------

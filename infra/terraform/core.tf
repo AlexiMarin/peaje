@@ -71,7 +71,8 @@ module "core" {
     STATION_KEY_PARAMETER        = aws_ssm_parameter.station_key.name
     TICKET_SIGNING_KEY_PARAMETER = aws_ssm_parameter.ticket_signing_key.name
     INTERNAL_API_KEY_PARAMETER   = aws_ssm_parameter.internal_api_key.name
-    PAGOS_PUBLIC_URL             = local.pagos_url
+    PAGOS_PUBLIC_URL             = local.pagos_public_url
+    PAGOS_INTERNAL_URL           = local.pagos_api_url
   })
 
   log_retention_days = var.log_retention_days

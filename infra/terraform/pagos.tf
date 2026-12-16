@@ -1,9 +1,11 @@
-# Component = pey. Everything that talks to pey: payment page, payment links and webhooks.
+# Component = pey. Everything that talks to pey: payment page, CoDi requests and webhooks.
 # This is the part that stays in the cloud in production too (image peaje-pagos runs the same code).
 
 locals {
-  custom    = var.domain_name != ""
-  pagos_url = local.custom ? "https://${var.domain_name}" : module.pagos.api_endpoint
+  custom = var.domain_name != ""
+  # Where the service itself answers: webhooks and core use it. Customers may get in through the landing's domain.
+  pagos_api_url    = local.custom ? "https://${var.domain_name}" : module.pagos.api_endpoint
+  pagos_public_url = local.custom || local.web == 0 ? local.pagos_api_url : "https://${var.web_domain}"
 }
 
 resource "aws_dynamodb_table" "pagos" {
@@ -86,6 +88,9 @@ module "pagos" {
     "POST /t/{token}/pay",
     "POST /webhooks/pey",
     "GET /internal/tickets/{ticketId}",
+    "POST /demo/tickets",
+    "POST /demo/tickets/{token}",
+    "GET /demo/tickets/{token}",
     "GET /health",
   ]
   # With a custom domain the QR host is the only entry point.
@@ -93,7 +98,9 @@ module "pagos" {
 
   environment = merge(local.tariff_env, {
     TABLE_NAME                   = aws_dynamodb_table.pagos.name
-    PUBLIC_BASE_URL              = local.custom ? "https://${var.domain_name}" : ""
+    PUBLIC_BASE_URL              = local.custom ? "https://${var.domain_name}" : local.web == 1 ? "https://${var.web_domain}" : ""
+    CHARGE_DIVISOR               = tostring(var.charge_divisor)
+    DEMO_ENABLED                 = var.demo_enabled ? "1" : "0"
     PEY_API_URL                  = "https://api.pey.mx"
     PEY_API_KEY_PARAMETER        = aws_ssm_parameter.pey_api_key.name
     PEY_WEBHOOK_SECRET_PARAMETER = aws_ssm_parameter.pey_webhook_secret.name

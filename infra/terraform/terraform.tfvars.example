@@ -1,9 +1,11 @@
-aws_profile = "tu-perfil"
-stage       = "dev"
+# El perfil de AWS va en config.local.mk: PROFILE = tu-perfil
+stage = "dev"
 
 # Dominio público que va en el QR (opcional). Requiere CLOUDFLARE_API_TOKEN en el entorno.
 # domain_name     = "pago.nuestrodominio.example"
 # cloudflare_zone = "nuestrodominio.example"
+# Landing pública con la demo (opcional, misma zona).
+# web_domain      = "peaje.nuestrodominio.example"
 
 # Tarifa en centavos: 15 min gratis, $20 por hora o fracción, máximo $200 por día.
 tariff_free_minutes     = 15
@@ -11,3 +13,7 @@ tariff_fraction_minutes = 60
 tariff_fraction_cents   = 2000
 tariff_daily_max_cents  = 20000
 exit_grace_minutes      = 15
+
+# Solo para demos: muestra $20.00 y cobra $0.02, y deja que la landing emita boletos reales con tiempo simulado.
+# charge_divisor = 1000
+# demo_enabled   = true

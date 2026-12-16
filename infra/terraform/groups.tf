@@ -2,7 +2,7 @@
 # every resource of the pey integration, separate from the core and shared ones.
 
 resource "aws_resourcegroups_group" "component" {
-  for_each = toset(["pey", "core", "shared"])
+  for_each = toset(["pey", "core", "shared", "web"])
   name     = "${local.name}-${each.key}"
 
   resource_query {
