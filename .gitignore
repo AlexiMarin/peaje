@@ -1,0 +1,39 @@
+# Local docs (not versioned)
+docs/
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local config and secrets
+config.local.mk
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Terraform
+infra/terraform/.terraform/
+infra/terraform/.build/
+infra/terraform/terraform.tfstate*
+infra/terraform/.terraform.tfstate.lock.info
+infra/terraform/terraform.tfvars
+infra/terraform/*.tfplan
+infra/terraform/crash*.log
+infra/terraform/override.tf
+infra/terraform/*_override.tf
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
