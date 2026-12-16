@@ -1,0 +1,13 @@
+aws_profile = "tu-perfil"
+stage       = "dev"
+
+# Dominio público que va en el QR (opcional). Requiere CLOUDFLARE_API_TOKEN en el entorno.
+# domain_name     = "pago.nuestrodominio.example"
+# cloudflare_zone = "nuestrodominio.example"
+
+# Tarifa en centavos: 15 min gratis, $20 por hora o fracción, máximo $200 por día.
+tariff_free_minutes     = 15
+tariff_fraction_minutes = 60
+tariff_fraction_cents   = 2000
+tariff_daily_max_cents  = 20000
+exit_grace_minutes      = 15
