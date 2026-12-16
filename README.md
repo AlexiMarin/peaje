@@ -1,7 +1,10 @@
 # Peaje: paga tu estacionamiento con CoDi®
 
-Escaneas el QR de tu boleto, escribes tu celular, aceptas el cobro con CoDi en la app de tu banco y la pluma de la
-salida se abre. Sin descargar una app, sin registrar una tarjeta y sin comisión para el estacionamiento.
+**En México hay [18,724 estacionamientos y pensiones para vehículos](https://www.economia.gob.mx/datamexico/es/profile/industry/parking-lots-and-pensions-for-motor-vehicles)**
+(DENUE 2026, INEGI, vía Data México). Peaje les permite cobrar con CoDi, sin comisión y sin cambiar la pluma que ya tienen.
+
+Escaneas el QR de tu boleto, pagas con CoDi desde la app de tu banco y la pluma de la salida se abre. Puedes pedir la
+solicitud de cobro a tu celular o escanear un QR de CoDi. Sin descargar una app, sin registrar una tarjeta y sin comisión para el estacionamiento.
 
 **La tarifa es dinámica:** el QR no lleva un precio. El monto se calcula según el tiempo que llevas dentro, al abrir la
 página y otra vez al pagar, y con ese monto se crea el cobro en la [API de pey](https://docs.pey.mx).
@@ -34,7 +37,8 @@ El ESP32 de [`esp32-poc`](esp32-poc/pluma/pluma.ino) es firmware de ejemplo para
 
 1. Abre la **[demo](https://hackaton-peaje.aleximarin.com)** y presiona **Llega un carro**: sale un boleto real.
 2. Mueve **Tiempo dentro** para que pase el tiempo y suba la tarifa.
-3. Escanea el QR con tu celular, escribe el número que tienes registrado en CoDi y presiona **Pagar**.
+3. Escanea el QR con tu celular, escribe el número que tienes registrado en CoDi y presiona **Pagar**. Si no sabes cuál
+   es, presiona **Pagar con QR de CoDi** y escanéalo con la app de un banco.
 4. Acepta el cobro en la app de tu banco. No hay comisión.
 5. La página detecta el pago sola. Presiona **Insertar boleto en la salida** y la pluma abre.
 
@@ -50,6 +54,7 @@ Cobrados con CoDi desde la app de un banco, con una API key de producción de pe
 | 15 dic 2026, 17:21 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…YCWZT` |
 | 15 dic 2026, 17:36 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…QBRAC` |
 | 15 dic 2026, 18:01 | Boleto de la estación, solicitud al celular; abrió la pluma con el ESP32 | $20.00 | $0.02 | Pagado; confirmado por el webhook firmado de pey | `01M9Y9…PZVD1` |
+| 15 dic 2026, 18:42 | QR de la demo, **QR de CoDi** | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9YB…42HYZE` |
 
 ## Dos piezas separadas
 
@@ -97,15 +102,17 @@ Todo en AWS para el video: la laptop hace de estación de entrada y salida contr
 ## Flujo
 
 1. **Entrada** `POST core/tickets` → `{ticketId, qr}`. La impresora imprime `qr` con su comando QR nativo.
-2. **Escaneo** `GET pagos/t/{token}` → página con tiempo, tarifa y un campo para el celular. Si ya está pagado o no debe nada, lo dice.
-3. **Pagar** `POST pagos/t/{token}/pay` → calcula la tarifa y manda la solicitud CoDi a la app del banco (`POST /codi/pn` de pey, con el ticketId en `metadata`). La página espera y cambia sola a pagado; si el webhook no llega, consulta la transacción a pey. Máximo 3 solicitudes por número cada 10 minutos, y el número no se guarda ni se escribe en los logs.
-4. **Webhook** `POST pagos/webhooks/pey` → firma Standard Webhooks (5 min de tolerancia), idempotente por `webhook-id`; marca pagado. Un segundo pago queda registrado como `ticket paid twice, refund needed`.
+2. **Escaneo** `GET pagos/t/{token}` → página con tiempo, tarifa y las dos formas de pagar. Si ya está pagado o no debe nada, lo dice.
+3. **Pagar** calcula la tarifa otra vez y crea el cobro en pey, con el ticketId en `metadata`. La página espera y cambia sola a pagado; si el webhook no llega, consulta el pago a pey.
+   - **Solicitud al celular** `POST pagos/t/{token}/pay` → `POST /codi/pn`: el cobro llega a la app del banco. Máximo 3 solicitudes por número cada 10 minutos, y el número no se guarda ni se escribe en los logs.
+   - **QR de CoDi** `POST pagos/t/{token}/qr` → `POST /codi/qr`: un QR con el monto, que se escanea con la app de cualquier banco con CoDi. No pide ningún dato. Máximo 5 por boleto cada 10 minutos.
+4. **Webhook** `POST pagos/webhooks/pey` → firma Standard Webhooks (5 min de tolerancia), idempotente por `webhook-id`; marca pagado con `codi.pn.payment_received` o `codi.qr.payment_received`. Un segundo pago queda registrado como `ticket paid twice, refund needed`.
 5. **Salida** `POST core/exit {qr}` → abre si está en minutos gratis, o pagado y dentro de la gracia. Un solo uso por boleto. Responde `{open, reason}`: `free`, `paid`, `not_paid`, `grace_expired`, `already_used`, `invalid_ticket` o `pagos_unavailable`.
 
 ## Tarifa dinámica
 
 El boleto solo lleva su id y la hora de entrada, firmados. `pagos` calcula el monto con la hora actual cada vez que se abre la
-página y de nuevo al presionar **Pagar**, así que el mismo QR cobra más si pasa más tiempo. Una solicitud ya enviada
+página y de nuevo al presionar **Pagar**, así que el mismo QR cobra más si pasa más tiempo. Un cobro ya creado
 conserva su monto mientras está vigente, para que nadie pague dos veces.
 
 Por defecto: 15 min gratis; luego $20 por hora o fracción contando desde el minuto 0; máximo $200 por cada 24 h. Configurable con variables de Terraform o en `.env`.
