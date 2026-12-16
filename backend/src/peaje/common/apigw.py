@@ -2,6 +2,7 @@
 
 import base64
 import json
+from urllib.parse import parse_qs
 
 from peaje.common.errors import ApiError
 
@@ -42,6 +43,11 @@ def path_parameter(event: dict, name: str) -> str:
 def query_parameter(event: dict, name: str) -> str:
     """Return a query string parameter, or an empty string."""
     return str((event.get("queryStringParameters") or {}).get(name, ""))
+
+
+def form_field(event: dict, name: str) -> str:
+    """Return a field of an HTML form (application/x-www-form-urlencoded), or an empty string."""
+    return parse_qs(raw_body(event).decode("utf-8", errors="replace")).get(name, [""])[0]
 
 
 def base_url(event: dict, configured: str = "") -> str:

@@ -41,24 +41,23 @@ def send_http(method: str, url: str, headers: dict, body: bytes | None, timeout:
 sender: Sender = send_http
 
 
-def create_payment_link(amount_cents: int, success_url: str, back_url: str, client_reference_id: str,
-                        metadata: dict) -> dict:
-    """Create a pey payment page (CoDi and cards) for a fixed amount. Returns id and url."""
+def create_payment_request(amount_cents: int, phone: str, concept: str, expiration: int, num_ref: str,
+                           metadata: dict) -> str:
+    """Send a CoDi charge to the app of the customer's bank. Returns the pey transaction id."""
     body = {
         "amount": round(amount_cents / 100, 2),
-        "successUrl": success_url,
-        "backUrl": back_url,
-        "clientReferenceId": client_reference_id,
+        "phoneNumber": phone,
+        "concept": concept,
+        "expiration": expiration,
+        "numRef": num_ref,
         "metadata": metadata,
-        "hasTip": False,
-        "isMultiplePayments": False,
     }
-    return _request("POST", "/payment-link/create", body)
+    return str(_request("POST", "/codi/pn", body)["transactionId"])
 
 
-def get_payment_link(payment_link_id: str) -> dict:
-    """Return a payment link with its status and settled transactions."""
-    return _request("GET", "/payment-link/" + urllib.parse.quote(payment_link_id, safe=""))
+def get_transaction(transaction_id: str) -> dict:
+    """Return a transaction with its status (PENDING or PAID)."""
+    return _request("GET", "/transaction/" + urllib.parse.quote(transaction_id, safe=""))
 
 
 def _request(method: str, path: str, body: dict | None = None) -> dict:

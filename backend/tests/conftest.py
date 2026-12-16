@@ -38,6 +38,7 @@ class FakePey:
         self.calls = []
         self.fail_next = None
         self.counter = 0
+        self.transactions = {}
 
     def __call__(self, method, url, headers, body, timeout):
         path = urlsplit(url).path
@@ -47,14 +48,16 @@ class FakePey:
             return status, json.dumps({"error": {"type": "PEY_ERROR", "message": "boom"}}).encode()
         if headers.get("Authorization") != f"Bearer {PEY_API_KEY}":
             return 401, json.dumps({"error": {"type": "AUTH_ERROR", "message": "Unauthorized"}}).encode()
-        if method == "POST" and path == "/payment-link/create":
+        if method == "POST" and path == "/codi/pn":
             self.counter += 1
-            link_id = f"01LINK{self.counter:08d}"
-            return 200, json.dumps({"id": link_id, "url": f"https://app.pey.mx/payment-link/{link_id}"}).encode()
+            return 200, json.dumps({"transactionId": f"01PN{self.counter:08d}", "codiId": "1" * 20}).encode()
+        if method == "GET" and path.startswith("/transaction/"):
+            transaction_id = path.rsplit("/", 1)[1]
+            return 200, json.dumps(self.transactions.get(transaction_id, {"status": "PENDING"})).encode()
         return 404, b"{}"
 
-    def links(self):
-        return [payload for _, path, payload in self.calls if path == "/payment-link/create"]
+    def requests(self):
+        return [payload for _, path, payload in self.calls if path == "/codi/pn"]
 
 
 def _reset():

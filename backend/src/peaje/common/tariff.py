@@ -42,6 +42,11 @@ def amount_cents(tariff: Tariff, minutes: int) -> int:
     return full_days * _period_cents(tariff, MINUTES_PER_DAY) + (_period_cents(tariff, rest) if rest else 0)
 
 
+def charge_cents(fee_cents: int, divisor: int) -> int:
+    """Return what is really charged for a fee. Demos divide it, down to one cent."""
+    return max(1, round(fee_cents / divisor)) if fee_cents > 0 else 0
+
+
 def format_cents(cents: int) -> str:
     """Format cents as "$1,234.50"."""
     return f"${cents / 100:,.2f}"

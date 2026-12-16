@@ -1,8 +1,10 @@
 import time
+from urllib.parse import urlencode
 
 import pytest
 
 from peaje.common import config, ticket_token
+from peaje.pagos import codi, store
 
 from conftest import PAGOS_URL, STATION_KEY, core, pagos, request, signed_webhook
 
@@ -24,20 +26,18 @@ def page(token, query=""):
     return status, answer["body"]
 
 
-def click_pay(token):
-    return request(pagos.router, "POST", f"/t/{token}/pay")
+def click_pay(token, phone="664 123 4567"):
+    return request(pagos.router, "POST", f"/t/{token}/pay", body=urlencode({"phone": phone}))
 
 
 def exit_gate(qr, headers=STATION):
     return request(core.router, "POST", "/exit", {"qr": qr, "stationId": "salida-1"}, headers)
 
 
-def paid_event(ticket_id, link_id="01LINK00000001", transaction_id="01TX1", amount=40):
+def paid_event(ticket_id, transaction_id="01PN00000001", amount=40):
     return {
-        "type": "payment_link.status_updated", "paymentLinkId": link_id, "status": "PAID",
-        "clientReferenceId": ticket_id, "remainingAmount": 0,
-        "transactions": [{"transactionId": transaction_id, "paymentMethod": "CODI", "amount": amount,
-                          "datePaid": int(time.time())}],
+        "type": "codi.pn.payment_received", "transactionId": transaction_id, "amount": amount,
+        "datePaid": int(time.time()), "metadata": {"externalMetadata": {"ticketId": ticket_id}},
     }
 
 
@@ -77,11 +77,22 @@ def test_page_inside_free_minutes(env, fake_pey):
     assert click_pay(token)[0] == 303 and fake_pey.calls == []
 
 
-def test_page_shows_fee_and_pay_button(env):
+@pytest.mark.parametrize(("minutes_ago", "fee", "charge"), [(30, "$20.00", 0.02), (230, "$80.00", 0.08)])
+def test_charge_is_scaled_down(env, fake_pey, monkeypatch, minutes_ago, fee, charge):
+    monkeypatch.setenv("CHARGE_DIVISOR", "1000")
+    token, _ = issue(minutes_ago=minutes_ago)
+    html = page(token)[1]
+    assert fee in html and f"Pagar ${charge:.2f} con CoDi" in html
+    click_pay(token)
+    assert [sent["amount"] for sent in fake_pey.requests()] == [charge]
+
+
+def test_page_shows_fee_and_phone_form(env, fake_pey):
     token, _ = issue(minutes_ago=70)
     status, html = page(token)
     assert status == 200 and "$40.00" in html and "1 h 10 min" in html
-    assert f'action="/t/{token}/pay"' in html
+    assert f'action="/t/{token}/pay"' in html and 'name="phone"' in html
+    assert fake_pey.calls == []
 
 
 @pytest.mark.parametrize("token", ["forged", "A" * 44])
@@ -95,24 +106,77 @@ def test_full_flow(env, fake_pey):
     ticket_id = body["ticketId"]
 
     status, answer = click_pay(token)
-    assert status == 303 and answer["headers"]["Location"] == "https://app.pey.mx/payment-link/01LINK00000001"
-    link = fake_pey.links()[0]
-    assert link["amount"] == 40.0 and link["clientReferenceId"] == ticket_id
-    assert link["successUrl"] == f"{PAGOS_URL}/t/{token}?pagado=1" and link["backUrl"] == f"{PAGOS_URL}/t/{token}"
+    assert status == 303 and answer["headers"]["Location"] == f"{PAGOS_URL}/t/{token}"
+    sent = fake_pey.requests()[0]
+    assert sent["amount"] == 40.0 and sent["phoneNumber"] == "6641234567"
+    assert sent["metadata"] == {"ticketId": ticket_id} and sent["expiration"] >= 360
 
-    status, html = page(token, "?pagado=1")
-    assert "confirmando" in html and 'http-equiv="refresh"' in html
+    html = page(token)[1]
+    assert "app de tu banco" in html and 'http-equiv="refresh"' in html
+    assert 'name="phone"' in page(token, "?volver=1")[1]  # use another number
 
-    status, result = signed_webhook(paid_event(ticket_id))
+    event = {**paid_event("ignored"), "metadata": {}}  # found by its transaction
+    status, result = signed_webhook(event)
     assert status == 200 and result["result"] == "paid"
-    status, html = page(token)
+    html = page(token)[1]
     assert "Pagado" in html and "$40.00" in html and "para salir" in html
 
-    assert click_pay(token)[1]["headers"]["Location"] == f"{PAGOS_URL}/t/{token}"
-    assert len(fake_pey.links()) == 1
+    click_pay(token)
+    assert len(fake_pey.requests()) == 1
 
     assert exit_gate(body["qr"])[1] == {"open": True, "reason": "paid", "ticketId": ticket_id}
     assert exit_gate(body["qr"])[1]["reason"] == "already_used"
+
+
+@pytest.mark.parametrize("phone", ["6641234567", "+52 664 123 4567", "5216641234567", "(664) 123-4567"])
+def test_phone_formats(env, fake_pey, phone):
+    click_pay(issue(minutes_ago=70)[0], phone)
+    assert fake_pey.requests()[0]["phoneNumber"] == "6641234567"
+
+
+@pytest.mark.parametrize("phone", ["", "123", "16641234567", "66412345678", "abc"])
+def test_invalid_phone(env, fake_pey, phone):
+    status, answer = click_pay(issue(minutes_ago=70)[0], phone)
+    assert status == 400 and "10 dígitos" in answer["body"] and fake_pey.calls == []
+
+
+def test_a_phone_gets_few_requests(env, fake_pey, monkeypatch):
+    monkeypatch.setattr(codi, "PHONE_WINDOW_SECONDS", 10**9)  # never crosses a window during the test
+    statuses = [click_pay(issue(minutes_ago=70)[0])[0] for _ in range(5)]
+    assert statuses == [303, 303, 303, 429, 429] and len(fake_pey.requests()) == 3
+    assert click_pay(issue(minutes_ago=70)[0], "5512345678")[0] == 303
+
+
+def test_phone_is_not_stored(env, fake_pey, capsys):
+    token, body = issue(minutes_ago=70)
+    click_pay(token)
+    assert "6641234567" not in str(store.get().get(body["ticketId"])) + capsys.readouterr().out
+
+
+def test_request_keeps_its_amount_when_the_fee_goes_up(env, fake_pey, monkeypatch):
+    token, _ = issue(minutes_ago=70)
+    click_pay(token)
+    monkeypatch.setenv("TARIFF_FRACTION_CENTS", "3000")
+    html = page(token)[1]
+    assert "$40.00" in html and 'name="phone"' not in html
+
+
+def test_expired_request_shows_the_form_again(env, fake_pey, monkeypatch):
+    token, _ = issue(minutes_ago=70)
+    click_pay(token)
+    monkeypatch.setattr(codi, "EXPIRATION_SECONDS", 0)
+    assert 'name="phone"' in page(token)[1]
+
+
+def test_payment_is_found_without_webhook(env, fake_pey, monkeypatch):
+    token, body = issue(minutes_ago=70)
+    click_pay(token)
+    monkeypatch.setattr(codi, "CHECK_EVERY_SECONDS", 1)
+    time.sleep(1.1)
+    assert "Pagado" not in page(token)[1]
+    fake_pey.transactions["01PN00000001"] = {"status": "PAID", "amount": 40, "datePaid": int(time.time())}
+    assert "Pagado" in page(token)[1]
+    assert signed_webhook(paid_event(body["ticketId"]))[1]["result"] == "already_paid"  # the webhook arrives later
 
 
 def test_exit_after_grace_period(env, fake_pey, monkeypatch):
@@ -123,18 +187,17 @@ def test_exit_after_grace_period(env, fake_pey, monkeypatch):
     assert exit_gate(body["qr"])[1]["reason"] == "grace_expired"
 
 
-def test_link_is_reused_while_amount_does_not_change(env, fake_pey):
+def test_double_click_sends_one_request(env, fake_pey):
     token, _ = issue(minutes_ago=70)
-    first = click_pay(token)[1]["headers"]["Location"]
-    second = click_pay(token)[1]["headers"]["Location"]
-    assert first == second and len(fake_pey.links()) == 1
+    assert click_pay(token)[0] == click_pay(token)[0] == 303
+    assert len(fake_pey.requests()) == 1
 
 
 def test_pey_error_shows_retry_page(env, fake_pey):
     token, _ = issue(minutes_ago=70)
     fake_pey.fail_next = 400
     status, answer = click_pay(token)
-    assert status == 502 and "Intenta de nuevo" in answer["body"]
+    assert status == 502 and "intenta de nuevo" in answer["body"]
 
 
 def test_webhook_is_idempotent(env, fake_pey):
@@ -149,8 +212,8 @@ def test_webhook_is_idempotent(env, fake_pey):
 def test_second_payment_is_flagged_for_refund(env, fake_pey):
     token, body = issue(minutes_ago=70)
     click_pay(token)
-    signed_webhook(paid_event(body["ticketId"], transaction_id="01TX1"), webhook_id="m1")
-    assert signed_webhook(paid_event(body["ticketId"], "01LINK2", "01TX2"), webhook_id="m2")[1]["result"] == "extra_payment"
+    signed_webhook(paid_event(body["ticketId"]), webhook_id="m1")
+    assert signed_webhook(paid_event(body["ticketId"], "01PN2"), webhook_id="m2")[1]["result"] == "extra_payment"
 
 
 def test_webhook_rejects_bad_signature_and_old_timestamp(env, fake_pey):
@@ -158,10 +221,10 @@ def test_webhook_rejects_bad_signature_and_old_timestamp(env, fake_pey):
     click_pay(token)
     assert signed_webhook(paid_event(body["ticketId"]), secret="whsec_QUJDREVGR0hJSktMTU5PUA==")[0] == 401
     assert signed_webhook(paid_event(body["ticketId"]), timestamp=int(time.time()) - 3600)[0] == 401
-    assert "Pagado" not in page(token)[1]
+    assert "Pagado" not in page(token, "?volver=1")[1]
 
 
-@pytest.mark.parametrize("change", [{"status": "PENDING"}, {"clientReferenceId": "order-1"},
+@pytest.mark.parametrize("change", [{"metadata": {"ticketId": "order-1"}}, {"metadata": {}},
                                     {"type": "codi.qr.payment_received"}])
 def test_webhook_ignores_other_events(env, change):
     token, body = issue(minutes_ago=70)

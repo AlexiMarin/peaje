@@ -2,10 +2,11 @@
 
 In the AWS demo it is a Lambda; in production it can run as its own container (with a tunnel) or stay in the cloud.
 
-- ``GET  /t/{token}``                 page the QR opens: time, fee and the "Pagar" button.
-- ``POST /t/{token}/pay``             quotes again, creates the pey payment link and redirects to it (303).
+- ``GET  /t/{token}``                 page the QR opens: fee and the phone number to charge; then waits for the payment.
+- ``POST /t/{token}/pay``             quotes again and sends the CoDi charge to the customer's bank app.
 - ``POST /webhooks/pey``              pey events (Standard Webhooks signature, idempotent by webhook-id).
 - ``GET  /internal/tickets/{id}``     core asks whether a ticket is paid (Bearer internal key).
+- ``/demo/tickets``                   tickets for the public demo page; off unless ``DEMO_ENABLED=1``.
 - ``GET  /health``
 """
 
@@ -18,9 +19,9 @@ import time
 from peaje.common import apigw, config, log, tariff, ticket_token
 from peaje.common.errors import ApiError
 from peaje.common.router import Router
-from peaje.pagos import pages, pey, store, webhook_signing
+from peaje.pagos import codi, demo, pages, pey, store, webhook_signing
 
-LINK_UPDATED = "payment_link.status_updated"
+REQUEST_PAID = "codi.pn.payment_received"
 
 
 def public_base_url(event: dict) -> str:
@@ -28,13 +29,17 @@ def public_base_url(event: dict) -> str:
     return apigw.base_url(event, os.environ.get("PUBLIC_BASE_URL", "").rstrip("/"))
 
 
-def link_reuse_seconds() -> int:
-    """Return how long a payment link is reused while the amount does not change."""
-    return int(os.environ.get("LINK_REUSE_MINUTES", "10")) * 60
-
-
 def _ticket(event: dict) -> ticket_token.Ticket | None:
     return ticket_token.verify(config.ticket_signing_key(), apigw.path_parameter(event, "token"))
+
+
+def _quote(ticket: ticket_token.Ticket, now: int) -> tuple[int, int]:
+    """Return the minutes inside and the fee."""
+    minutes = demo.simulated_minutes(ticket.ticket_id)
+    if minutes is not None:
+        return minutes, tariff.amount_cents(demo.schedule(), minutes)
+    minutes = tariff.elapsed_minutes(ticket.entered_at, now)
+    return minutes, tariff.amount_cents(config.tariff(), minutes)
 
 
 def _not_found() -> dict:
@@ -42,81 +47,66 @@ def _not_found() -> dict:
 
 
 def ticket_page(event: dict) -> dict:
-    """Show the fee of a ticket, or that it is paid."""
+    """Show what a ticket needs now: nothing (free), the form to pay, the wait for the bank app, or the receipt."""
     ticket = _ticket(event)
     if ticket is None:
         return _not_found()
 
-    record = store.get().get(ticket.ticket_id) or {}
+    record = codi.check(ticket.ticket_id, store.get().get(ticket.ticket_id) or {}, int(time.time()))
     if record.get("status") == store.PAID:
         exit_until = record["paidAt"] + config.exit_grace_minutes() * 60
         amount = tariff.format_cents(record.get("paidAmountCents", 0))
         return apigw.html(200, pages.paid(ticket.entered_at, record["paidAt"], amount, exit_until))
 
-    minutes = tariff.elapsed_minutes(ticket.entered_at, int(time.time()))
-    amount = tariff.amount_cents(config.tariff(), minutes)
-    duration = tariff.format_duration(minutes)
-    if amount <= 0:
-        return apigw.html(200, pages.free(ticket.entered_at, duration))
-    confirming = apigw.query_parameter(event, "pagado") == "1"
-    return apigw.html(200, pages.pending(ticket.token, ticket.entered_at, duration, tariff.format_cents(amount),
-                                         confirming))
+    now = int(time.time())
+    minutes, fee = _quote(ticket, now)
+    if fee <= 0:
+        return apigw.html(200, pages.free(ticket.entered_at, tariff.format_duration(minutes)))
+    charge = tariff.charge_cents(fee, config.charge_divisor())
+    # A request already sent keeps its amount even if the fee goes up meanwhile, so nobody is asked to pay twice. In the
+    # demo the visitor moves the clock on purpose: a new amount needs a new request.
+    sent = record.get("requestAmountCents")
+    if (codi.active_request(record, now) and apigw.query_parameter(event, "volver") != "1"
+            and (sent == charge or demo.simulated_minutes(ticket.ticket_id) is None)):
+        return apigw.html(200, pages.waiting(ticket.token, tariff.format_cents(sent)))
+    return _form(ticket, minutes, fee, charge)
+
+
+def _form(ticket: ticket_token.Ticket, minutes: int, fee: int, charge: int, error: str = "", status: int = 200) -> dict:
+    return apigw.html(status, pages.pending(ticket.token, ticket.entered_at, tariff.format_duration(minutes),
+                                            tariff.format_cents(fee),
+                                            tariff.format_cents(charge) if charge != fee else "", error))
 
 
 def pay(event: dict) -> dict:
-    """Create (or reuse) the pey payment link for the current fee and send the browser there."""
+    """Send the current fee to the customer's phone as a CoDi request, and go back to the page that waits for it."""
     ticket = _ticket(event)
     if ticket is None:
         return _not_found()
 
-    page = f"{public_base_url(event)}/t/{ticket.token}"
+    page = apigw.redirect(f"{public_base_url(event)}/t/{ticket.token}")
     now = int(time.time())
-    amount = tariff.amount_cents(config.tariff(), tariff.elapsed_minutes(ticket.entered_at, now))
+    minutes, fee = _quote(ticket, now)
     record = store.get().get(ticket.ticket_id) or {}
-    if record.get("status") == store.PAID or amount <= 0:
-        return apigw.redirect(page)
+    if record.get("status") == store.PAID or fee <= 0:
+        return page
 
-    # Reloads and double clicks reuse the link while the amount is the same and the link is recent.
-    if (record.get("linkUrl") and record.get("linkAmountCents") == amount
-            and now - int(record.get("linkCreatedAt") or 0) < link_reuse_seconds()):
-        return apigw.redirect(record["linkUrl"])
-
+    charge = tariff.charge_cents(fee, config.charge_divisor())
+    phone = codi.normalize_phone(apigw.form_field(event, "phone"))
+    if phone is None:
+        return _form(ticket, minutes, fee, charge, "Escribe los 10 dígitos de tu celular.", 400)
     try:
-        link = pey.create_payment_link(
-            amount_cents=amount,
-            success_url=f"{page}?pagado=1",
-            back_url=page,
-            client_reference_id=ticket.ticket_id,
-            metadata={"ticketId": ticket.ticket_id, "enteredAt": ticket.entered_at, "amountCents": amount},
-        )
+        codi.send(ticket, record, phone, charge, now)
+    except codi.TooManyRequests:
+        return _form(ticket, minutes, fee, charge,
+                     "Ya enviamos varias solicitudes a ese número. Espera unos minutos para pedir otra.", 429)
     except pey.PeyError as error:
-        log.error("pey payment link failed", ticketId=ticket.ticket_id, status=error.status, code=error.code,
-                  detail=error.message)
-        return apigw.html(502, pages.message("No pudimos abrir el pago en este momento. Intenta de nuevo.", True))
-
-    if not store.get().save_link(ticket.ticket_id, ticket.entered_at, link["id"], link["url"], amount, now):
-        return apigw.redirect(page)  # paid meanwhile
-    log.info("payment link created", ticketId=ticket.ticket_id, paymentLinkId=link["id"], amountCents=amount)
-    return apigw.redirect(link["url"])
-
-
-def apply_payment_link_event(payload: dict) -> str:
-    """Apply a ``payment_link.status_updated`` event."""
-    ticket_id = str(payload.get("clientReferenceId") or "")
-    if str(payload.get("status") or "").lower() != "paid" or not ticket_token.is_ticket_id(ticket_id):
-        return "ignored"
-    transactions = payload.get("transactions") or []
-    transaction_ids = {str(t["transactionId"]) for t in transactions if t.get("transactionId")}
-    if not transaction_ids:
-        log.warning("paid link without transactions", ticketId=ticket_id, paymentLinkId=payload.get("paymentLinkId"))
-        return "ignored"
-    amount_cents = round(sum(float(t.get("amount") or 0) for t in transactions) * 100)
-    paid_at = max((int(t.get("datePaid") or 0) for t in transactions), default=0) or int(time.time())
-    result = store.get().mark_paid(ticket_id, str(payload.get("paymentLinkId") or ""), amount_cents,
-                                   transaction_ids, paid_at)
-    if result == "extra_payment":
-        log.warning("ticket paid twice, refund needed", ticketId=ticket_id, transactionIds=sorted(transaction_ids))
-    return result
+        log.error("codi request failed", ticketId=ticket.ticket_id, status=error.status, code=error.code,
+                  detail=error.message.replace(phone, "<phone>"))
+        return _form(ticket, minutes, fee, charge,
+                     "No pudimos enviar la solicitud. Revisa que tengas CoDi activo con ese número e intenta de nuevo.",
+                     502)
+    return page
 
 
 def pey_webhook(event: dict) -> dict:
@@ -136,10 +126,14 @@ def pey_webhook(event: dict) -> dict:
         raise ApiError(400, "INVALID_JSON", "Invalid payload.") from exc
 
     event_type = str(payload.get("type") or "")
-    result = apply_payment_link_event(payload) if event_type == LINK_UPDATED else "ignored"
+    ticket_id = codi.ticket_of(payload) if event_type == REQUEST_PAID and payload.get("transactionId") else None
+    result = "ignored"
+    if ticket_id and ticket_token.is_ticket_id(ticket_id):
+        result = codi.apply_payment(ticket_id, str(payload["transactionId"]), payload.get("amount"),
+                                    payload.get("datePaid"), int(time.time()))
     store.get().mark_webhook_seen(webhook_id, event_type)
-    log.info("webhook processed", webhookId=webhook_id, type=event_type, result=result,
-             ticketId=payload.get("clientReferenceId"), paymentLinkId=payload.get("paymentLinkId"))
+    log.info("webhook processed", webhookId=webhook_id, type=event_type, result=result, ticketId=ticket_id,
+             transactionId=payload.get("transactionId"))
     return apigw.response(200, {"received": True, "result": result})
 
 
@@ -164,6 +158,9 @@ router = Router(
         "POST /t/{token}/pay": pay,
         "POST /webhooks/pey": pey_webhook,
         "GET /internal/tickets/{ticketId}": ticket_status,
+        "POST /demo/tickets": demo.create,
+        "POST /demo/tickets/{token}": demo.set_minutes,
+        "GET /demo/tickets/{token}": demo.status,
         "GET /health": lambda event: apigw.response(200, {"ok": True, "service": "pagos"}),
     },
     on_error=lambda event: apigw.html(500, pages.message("Algo salió mal. Intenta de nuevo en un momento.", True))

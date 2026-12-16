@@ -28,7 +28,7 @@ CMD ["python", "-m", "peaje.core"]
 
 FROM base AS pagos
 LABEL org.opencontainers.image.title="peaje-pagos" \
-      org.opencontainers.image.description="Peaje: pey integration (payment page, payment links, webhooks)."
+      org.opencontainers.image.description="Peaje: pey integration (payment page, CoDi requests, webhooks)."
 COPY src/peaje/pagos peaje/pagos
 ENV SQLITE_PATH=/data/pagos.db
 USER peaje

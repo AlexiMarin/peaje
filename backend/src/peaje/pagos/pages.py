@@ -1,4 +1,4 @@
-"""Minimal HTML for the page the QR opens. Only enough UI to drive the flow: fee, time and a "Pagar" button."""
+"""Minimal HTML for the page the QR opens. Only enough UI to drive the flow: fee, time and the phone to charge."""
 
 from datetime import UTC, datetime
 from html import escape
@@ -13,6 +13,9 @@ h1{font-size:1.1rem;font-weight:600;margin:0 0 1.5rem}
 dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem 1rem;margin:1.5rem 0}
 dt{color:#666}dd{margin:0;text-align:right}
 button{width:100%;padding:1rem;font-size:1.1rem;font-weight:600;border:0;border-radius:.75rem;background:#111;color:#fff}
+label{display:block;font-weight:600;margin:0 0 .4rem}
+input{box-sizing:border-box;width:100%;padding:.9rem;font-size:1.2rem;border:1px solid #999;border-radius:.75rem;
+margin:0 0 .8rem}
 .note{color:#666;font-size:.9rem}.ok{color:#0a7d34}.error{color:#b00020}
 """
 
@@ -39,19 +42,34 @@ def _details(entered_at: int, duration: str) -> str:
     return f"<dl><dt>Entrada</dt><dd>{_time(entered_at)}</dd><dt>Tiempo</dt><dd>{escape(duration)}</dd></dl>"
 
 
-def pending(token: str, entered_at: int, duration: str, amount: str, confirming: bool) -> str:
-    """Page of an unpaid ticket: the fee now and the button that opens the pey payment page."""
-    if confirming:
-        return _layout(
-            f"<p class=\"amount\">{escape(amount)}</p>{_details(entered_at, duration)}"
-            "<p class=\"note\">Estamos confirmando tu pago con pey. Esta página se actualiza sola.</p>",
-            refresh_seconds=3,
-        )
+def pending(token: str, entered_at: int, duration: str, amount: str, demo_charge: str = "", error: str = "") -> str:
+    """Page of an unpaid ticket: the fee now and the phone number that gets the CoDi request.
+
+    ``demo_charge`` is what is really charged when a demo scales the fee down.
+    """
+    demo = f"<p>Es una demo: se cobran <strong>{escape(demo_charge)}</strong> reales.</p>" if demo_charge else ""
+    problem = f"<p class=\"error\" role=\"alert\">{escape(error)}</p>" if error else ""
     return _layout(
         "<p class=\"note\">Total a pagar</p>"
-        f"<p class=\"amount\">{escape(amount)}</p>{_details(entered_at, duration)}"
-        f"<form method=\"post\" action=\"/t/{escape(token)}/pay\"><button type=\"submit\">Pagar</button></form>"
-        "<p class=\"note\">La tarifa se calcula al momento de pagar.</p>"
+        f"<p class=\"amount\">{escape(amount)}</p>{demo}{_details(entered_at, duration)}"
+        f"<form method=\"post\" action=\"/t/{escape(token)}/pay\">{problem}"
+        "<label for=\"phone\">Tu celular registrado en CoDi</label>"
+        "<input id=\"phone\" name=\"phone\" type=\"tel\" inputmode=\"tel\" autocomplete=\"tel-national\" "
+        "placeholder=\"10 dígitos\" maxlength=\"20\" required>"
+        f"<button type=\"submit\">Pagar {escape(demo_charge or amount)} con CoDi</button></form>"
+        "<p class=\"note\">Te llega el cobro a la app de tu banco y ahí lo aceptas. Sin comisión. "
+        "No guardamos tu número.</p>"
+    )
+
+
+def waiting(token: str, charge: str) -> str:
+    """Page shown while the customer accepts the request in their bank app. Reloads itself until it is paid."""
+    return _layout(
+        f"<p class=\"amount\">{escape(charge)}</p>"
+        "<p><strong>Abre la app de tu banco y acepta el cobro con CoDi.</strong></p>"
+        "<p class=\"note\">Tienes 6 minutos. Al pagar, regresa aquí: esta página se actualiza sola.</p>"
+        f"<p class=\"note\"><a href=\"/t/{escape(token)}?volver=1\">No me llegó o quiero usar otro número</a></p>",
+        refresh_seconds=3,
     )
 
 

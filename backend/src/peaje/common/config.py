@@ -77,6 +77,11 @@ def ticket_ttl_days() -> int:
     return int(os.environ.get("TICKET_TTL_DAYS", "90"))
 
 
+def charge_divisor() -> int:
+    """Return how many times smaller the real charge is than the fee: 1 normally, 1000 charges $0.02 for $20.00."""
+    return max(1, int(os.environ.get("CHARGE_DIVISOR", "1")))
+
+
 def tariff() -> Tariff:
     """Return the fee schedule, in cents."""
     return Tariff(
