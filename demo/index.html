@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Peaje: cómo funciona</title>
   <link rel="stylesheet" href="css/demo.css">
@@ -14,13 +14,16 @@
   <header>
     <h1>Peaje</h1>
     <p class="lede">
-      Un estacionamiento sin cajero. La entrada imprime un boleto con un QR, el cliente paga desde su celular y la
-      pluma de la salida abre sola si el boleto está pagado. Esta página simula las tres partes con las mismas reglas
-      que el sistema real.
+      Un estacionamiento sin cajero: escaneas el QR de tu boleto, pagas desde tu celular y la pluma abre sola.
+    </p>
+    <p class="simulation" role="note">
+      <b>Simulación con pago real opcional.</b> El estacionamiento es simulado y la tarifa es representativa. Si pagas
+      con el QR, el cobro con CoDi sí es real, pero mil veces menor: $20 se cobran como $0.02.
     </p>
   </header>
 
-  <figure class="wide" id="fig-lot">
+  <figure class="wide stage" id="fig-lot">
+    <div class="stage-lot">
     <div class="scene-fit" id="scene-fit">
       <div class="scene" aria-label="Estacionamiento: entrada a la izquierda, salida a la derecha">
         <div class="kiosk entry-kiosk">
@@ -66,6 +69,28 @@
     <figcaption id="fig-lot-caption">
       Presiona <b>Llega un carro</b>. Después mueve el control para que pase el tiempo.
     </figcaption>
+    <p class="result" id="exit-result" aria-live="polite" hidden></p>
+    </div>
+
+    <div class="stage-ticket" id="fig-ticket">
+      <p class="placeholder" id="ticket-empty">Aquí aparecerá el boleto.</p>
+      <div class="ticket" id="ticket" hidden>
+        <div class="ticket-head"><b>PEAJE</b><span>Estacionamiento</span></div>
+        <dl>
+          <dt>Boleto</dt><dd id="t-id">—</dd>
+          <dt>Entrada</dt><dd id="t-entry">—</dd>
+          <dt>Caseta</dt><dd>entrada-1</dd>
+        </dl>
+        <div class="qr" id="t-qr"></div>
+        <p class="ticket-foot">Escanea para pagar</p>
+        <div class="stamp" id="t-stamp" hidden></div>
+      </div>
+      <p class="stage-note" id="ticket-note" hidden></p>
+    </div>
+
+    <div class="stage-phone">
+      <div class="device" id="phone-screen" aria-live="polite"></div>
+    </div>
   </figure>
 
   <h2>El boleto</h2>
@@ -75,49 +100,29 @@
     máquina no necesita internet para emitirlo.
   </p>
 
-  <figure id="fig-ticket">
-    <p class="placeholder" id="ticket-empty">Aquí aparecerá el boleto.</p>
-    <div class="ticket" id="ticket" hidden>
-      <div class="ticket-head"><b>PEAJE</b><span>Estacionamiento</span></div>
-      <dl>
-        <dt>Boleto</dt><dd id="t-id">—</dd>
-        <dt>Entrada</dt><dd id="t-entry">—</dd>
-        <dt>Caseta</dt><dd>entrada-1</dd>
-      </dl>
-      <div class="qr" id="t-qr"></div>
-      <p class="ticket-foot">Escanea para pagar</p>
-      <div class="stamp" id="t-stamp" hidden></div>
-    </div>
-    <figcaption>
-      El QR es real; puedes escanearlo, aunque la dirección no existe. Prueba a
-      <a href="#fig-ticket" id="link-forge">cambiar la hora de entrada</a> del boleto.
-    </figcaption>
-  </figure>
-
   <p>
     Quien quiera pagar menos podría reimprimir el boleto con una hora de entrada más reciente. Sin la llave no puede
-    recalcular la firma, así que tanto la página de pago como la salida lo rechazan.
+    recalcular la firma, así que tanto la página de pago como la salida lo rechazan. Pruébalo:
+    <a href="#fig-lot" id="link-forge">cambiar la hora de entrada</a> del boleto de arriba.
   </p>
 
   <h2>El pago</h2>
   <p>
-    Escanear el QR abre esta página en el celular. El monto se calcula con la hora que viene firmada en el boleto, así
-    que el servidor de pagos no tiene que consultar la base de datos del estacionamiento. Al presionar <b>Pagar</b> se
-    crea un link de pago de pey; cuando pey confirma el pago, avisa al servidor con un webhook.
+    Escanear el QR abre una página con el monto de ese momento. El cliente escribe su celular y recibe el cobro con CoDi
+    en la app de su banco, donde lo acepta: sin tarjeta y sin comisión. El monto se calcula con la hora que viene firmada
+    en el boleto, así que el servidor de pagos no tiene que consultar la base de datos del estacionamiento. Cuando pey
+    confirma el pago, avisa al servidor con un webhook.
   </p>
-
-  <figure id="fig-pay">
-    <div class="device" id="phone-screen" aria-live="polite"></div>
-    <figcaption>La página de pago como la ve el cliente. El checkout de pey está simulado.</figcaption>
-  </figure>
+  <p>
+    En esta página el tiempo lo pones tú con el control, y el servidor cobra según ese tiempo. Cuando pagas con el QR, el
+    boleto de arriba cambia a «pagado» solo.
+  </p>
 
   <h2>La salida</h2>
   <p>
     En la <b>salida</b>, el lector manda el QR al servidor local, que decide si abre la pluma. Después de pagar hay
     <span id="grace-minutes">15</span> minutos para salir, y cada boleto sirve una sola vez.
   </p>
-
-  <p class="result" id="exit-result" aria-live="polite">Todavía no se ha insertado ningún boleto.</p>
 
   <table class="reasons">
     <thead><tr><th>Respuesta</th><th>Cuándo</th><th>Pluma</th></tr></thead>
@@ -131,6 +136,14 @@
     </tbody>
   </table>
 
+  <h2>Con la pluma que ya existe</h2>
+  <p>
+    Peaje no fabrica plumas ni obliga a cambiarlas. La decisión es una sola petición HTTP que responde si la pluma abre y
+    por qué, así que la puede hacer el equipo que ya está instalado, el sistema del proveedor o concesionario que opera
+    el estacionamiento, o un relé conectado a la entrada de apertura de la pluma. El ESP32 de nuestra maqueta es un
+    ejemplo de esa última opción.
+  </p>
+
   <h2>La tarifa</h2>
   <p id="tariff-text"></p>
 
@@ -142,8 +155,8 @@
 
   <footer>
     <p>
-      Esta página no usa librerías ni manda nada a internet. El QR y la firma se generan con código escrito para ella
-      (<code>js/qr.js</code> y <code>js/hmac.js</code>), y la llave de firma cambia cada vez que la recargas.
+      Sin librerías ni rastreadores: la página solo le pide el boleto y el estado del pago a su propio servidor.
+      <a href="https://github.com/AlexiMarin/peaje">Código en GitHub</a>.
     </p>
   </footer>
 </article>

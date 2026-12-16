@@ -1,4 +1,6 @@
 // Peaje demo: simulates core, pagos, pey and the ESP32 stations in the browser.
+// On the public site the ticket is real (pagos/demo.py): its QR charges with pey, scaled down, and the page follows the
+// payment. Without that server (local copy) everything is simulated.
 // The rules mirror the backend: tariff (common/tariff.py), signed ticket (common/ticket_token.py),
 // payment page (pagos/handler.py) and exit decision (core/handler.py).
 (function () {
@@ -106,6 +108,8 @@
   }
 
   function verifyTicket(token) {
+    // The signing key of a real ticket lives in the server; the page only recognizes the exact token it received.
+    if (live && token === live.token) return { ticketId: live.ticketId, enteredAt: live.enteredAt, token };
     if (!token || token.length > 64) return null;
     const raw = fromBase64Url(token);
     if (!raw || raw.length !== TOKEN_BYTES || raw[0] !== 1) return null;
@@ -121,9 +125,81 @@
     return toBase64Url(raw);
   }
 
-  const qrUrl = (token) => `${CONFIG.pagosUrl}/t/${token}`;
+  const qrUrl = (token) => `${live ? location.origin : CONFIG.pagosUrl}/t/${token}`;
   const tokenFromQr = (qr) => String(qr).split("/t/").pop().split(/[?#]/)[0];
   const shortId = (id) => `${id.slice(0, 8)}…`;
+
+  // --- Real ticket (pagos/demo.py) ----------------------------------------------------------
+
+  const POLL_MS = 2500;
+  const POLL_LIMIT_MS = 20 * 60 * 1000;
+  let live = null; // {ticketId, token, enteredAt, chargeDivisor}
+  let minutesTimer = 0;
+  let pollTimer = 0;
+
+  async function api(path, body) {
+    const options = { signal: AbortSignal.timeout(6000), cache: "no-store" };
+    if (body) {
+      options.method = "POST";
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
+    const answer = await fetch(path, options);
+    if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+    return answer.json();
+  }
+
+  async function requestLiveTicket() {
+    if (!location.protocol.startsWith("http")) return null;
+    try {
+      const ticket = await api("/demo/tickets", {});
+      return ticket.token ? ticket : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The server charges for the time of the slider, so it has to know it before the QR is scanned.
+  function sendMinutes() {
+    clearTimeout(minutesTimer);
+    const ticket = live;
+    if (!ticket) return;
+    minutesTimer = setTimeout(async () => {
+      try {
+        await api(`/demo/tickets/${ticket.token}`, { minutes: Number(slider.value) });
+      } catch {
+        if (live === ticket) minutesTimer = setTimeout(sendMinutes, 1500);
+      }
+    }, 200);
+  }
+
+  function followPayment() {
+    clearTimeout(pollTimer);
+    const ticket = live;
+    const until = Date.now() + POLL_LIMIT_MS;
+    const poll = async () => {
+      if (live !== ticket || pagos.records.has(ticket.ticketId) || Date.now() > until) return;
+      if (!document.hidden) {
+        try {
+          const answer = await api(`/demo/tickets/${ticket.token}`);
+          if (live === ticket && answer.status === "paid" && !pagos.records.has(ticket.ticketId)) {
+            markPaid(ticket.ticketId, amountCents(Number(slider.value)), answer.paidAmountCents);
+            return;
+          }
+        } catch { /* try again */ }
+      }
+      pollTimer = setTimeout(poll, POLL_MS);
+    };
+    poll();
+  }
+
+  function stopLive() {
+    live = null;
+    clearTimeout(minutesTimer);
+    clearTimeout(pollTimer);
+  }
+
+  const chargeCents = (fee) => Math.max(1, Math.round(fee / live.chargeDivisor));
 
   // --- Services ----------------------------------------------------------------------------
 
@@ -247,6 +323,8 @@
   async function arrive() {
     if (state.busy) return;
     state.busy = true;
+    stopLive();
+    const liveTicket = requestLiveTicket();
     state.ticket = null;
     state.lastExit = null;
     state.phone = { screen: "page" };
@@ -261,8 +339,10 @@
     await drive("entry");
 
     kiosk("entry", "Imprimiendo\nboleto", "busy");
-    await sleep(700);
-    const ticket = issueTicket(state.now);
+    [live] = await Promise.all([liveTicket, sleep(700)]);
+    const ticket = live || issueTicket(state.now);
+    state.now = ticket.enteredAt;
+    if (live) followPayment();
     state.ticket = { ...ticket, forgedToken: "", forgedAt: 0 };
     log("esp32", "Entrada: botón presionado", "POST core/tickets {\"stationId\":\"entrada-1\"}");
     log("core", "Boleto emitido y firmado", { ticketId: ticket.ticketId, enteredAt: ticket.enteredAt, qr: qrUrl(ticket.token) });
@@ -283,22 +363,28 @@
   function startPayment() {
     const view = pagosView(currentToken());
     if (view.kind !== "pending") return;
-    // pay() re-quotes at this moment and creates the pey payment link; its amount is fixed from here on.
+    // pagos quotes at this moment and sends the CoDi request; its amount is fixed from here on.
     state.phone = { screen: "checkout", amount: view.amount, ticketId: view.ticket.ticketId };
-    log("pagos", "POST /t/{token}/pay: crea el link de pago de pey", {
-      amount: view.amount / 100, currency: "MXN", clientReferenceId: view.ticket.ticketId,
+    log("pagos", "Calcula la tarifa y pide a pey la solicitud CoDi (POST /codi/pn)", {
+      amount: view.amount / 100, metadata: { ticketId: view.ticket.ticketId },
     });
     renderAll();
   }
 
   async function confirmPayment() {
     const { amount, ticketId } = state.phone;
+    if (pagos.records.has(ticketId)) return;
     state.phone = { screen: "processing", amount, ticketId };
     renderAll();
     await sleep(1200);
+    if (state.ticket?.ticketId === ticketId && !pagos.records.has(ticketId)) markPaid(ticketId, amount);
+  }
+
+  // chargedCents: what pey really charged, only when the visitor paid with the QR.
+  function markPaid(ticketId, amount, chargedCents) {
     const paidAt = Math.floor(state.now);
-    log("pey", "Webhook: pago confirmado", { type: "payment_link.status_updated", status: "paid", clientReferenceId: ticketId });
-    pagos.records.set(ticketId, { status: "paid", paidAt, amountCents: amount });
+    log("pey", "Webhook: pago confirmado", { type: "codi.pn.payment_received", metadata: { ticketId } });
+    pagos.records.set(ticketId, { status: "paid", paidAt, amountCents: amount, chargedCents });
     log("pagos", `Boleto pagado; puede salir hasta las ${formatTime(paidAt + CONFIG.graceMinutes * 60)}`);
     // Time can't go back before the payment.
     slider.min = slider.value;
@@ -355,9 +441,11 @@
     }
     if (state.phone.screen !== "processing") state.phone = { screen: "page" };
     renderAll();
+    $("fig-lot").scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   }
 
   function reset() {
+    stopLive();
     state.busy = false;
     state.ticket = null;
     state.lastExit = null;
@@ -382,6 +470,10 @@
     const ticket = state.ticket;
     $("ticket").hidden = !ticket;
     $("ticket-empty").hidden = Boolean(ticket);
+    $("ticket-note").hidden = !ticket;
+    $("ticket-note").textContent = live
+      ? "Este QR es real: escanéalo con la cámara de tu celular."
+      : "QR de ejemplo: sin conexión con el servidor de pagos, aquí solo se puede simular el pago.";
     if (!ticket) {
       renderedQrToken = "";
       return;
@@ -403,18 +495,18 @@
 
   function pageHtml() {
     const phone = state.phone;
-    if (!state.ticket) return `<p class="center">Aquí aparecerá la página que abre el QR.</p>`;
+    if (!state.ticket) return `<p class="center">Aquí aparecerá el celular del cliente.</p>`;
     const token = currentToken();
     const url = `<p class="url">${escapeHtml(CONFIG.pagosUrl.replace("https://", ""))}/t/${escapeHtml(token)}</p>`;
     if (phone.screen === "checkout") {
-      return `<p class="url">checkout de pey (simulado)</p><p class="provider">pey</p>
+      return `<p class="url">app de tu banco (simulada)</p><p class="provider">Solicitud de cobro CoDi</p>
         <div class="line"><span>Estacionamiento</span><span>${escapeHtml(shortId(phone.ticketId))}</span></div>
-        <div class="line"><span>Tarjeta</span><span>•••• 4242</span></div>
+        <div class="line"><span>Comisión</span><span>$0.00</span></div>
         <div class="line"><span>Total</span><b>${escapeHtml(formatCents(phone.amount))}</b></div>
-        <button type="button" class="pay" data-action="confirm">Pagar ${escapeHtml(formatCents(phone.amount))}</button>
-        <button type="button" class="cancel" data-action="cancel">Cancelar</button>`;
+        <button type="button" class="pay" data-action="confirm">Aceptar el cobro</button>
+        <button type="button" class="cancel" data-action="cancel">Rechazar</button>`;
     }
-    if (phone.screen === "processing") return `<p class="url">checkout de pey (simulado)</p><p class="center">Procesando el pago…</p>`;
+    if (phone.screen === "processing") return `<p class="url">app de tu banco (simulada)</p><p class="center">Procesando el pago…</p>`;
 
     const view = pagosView(token);
     const head = `${url}<h3>Pago de estacionamiento</h3>`;
@@ -427,15 +519,29 @@
         return `${head}<p class="amount ok">$0.00</p>${details(view.ticket.enteredAt, view.minutes)}
           <p class="note">Sin costo todavía: puedes salir sin pagar.</p>`;
       case "pending":
+        if (phone.screen !== "back") {
+          const total = `<h3>Pago de estacionamiento</h3><p class="note">Total a pagar</p>
+            <p class="amount">${escapeHtml(formatCents(view.amount))}</p>`;
+          if (!live) {
+            return `${total}<p class="note">El cliente escanea el QR, escribe su celular y acepta el cobro en la app de su banco.</p>
+              <button type="button" class="pay" data-action="pay">Simular el pago</button>`;
+          }
+          const charge = escapeHtml(formatCents(chargeCents(view.amount)));
+          return `${total}<p>En esta demo se cobran <b>${charge}</b> reales.</p>
+            <p class="note">Escanea el QR, escribe tu celular y acepta el cobro en la app de tu banco. Sin comisión.</p>
+            <a class="pay" href="${escapeHtml(qrUrl(token))}" target="_blank" rel="noopener">Pagar ${charge} con CoDi</a>
+            <button type="button" class="second" data-action="pay">Solo simular el pago</button>`;
+        }
         return `${head}<p class="note">Total a pagar</p><p class="amount">${escapeHtml(formatCents(view.amount))}</p>
           ${details(view.ticket.enteredAt, view.minutes)}
-          <p class="note">La tarifa se calcula al momento de pagar.</p>
-          <button type="button" class="pay" data-action="pay">Pagar</button>`;
+          <p class="note">No se cobró nada.</p>
+          <button type="button" class="pay" data-action="pay">Enviar otra solicitud</button>`;
       case "paid":
         return `${head}<p class="amount ok">Pagado</p>
           <dl><dt>Entrada</dt><dd>${formatTime(view.ticket.enteredAt)}</dd>
           <dt>Pago</dt><dd>${formatTime(view.record.paidAt)}</dd>
           <dt>Monto</dt><dd>${escapeHtml(formatCents(view.record.amountCents))}</dd></dl>
+          ${view.record.chargedCents ? `<p class="ok">pey confirmó tu pago real de <b>${escapeHtml(formatCents(view.record.chargedCents))}</b>.</p>` : ""}
           <p>Tienes hasta las <strong>${formatTime(view.exitUntil)}</strong> para salir.</p>`;
       default:
         return "";
@@ -483,8 +589,9 @@
   function renderExit() {
     const result = state.lastExit;
     const element = $("exit-result");
+    element.hidden = !result;
     element.className = `result ${result ? (result.open ? "ok" : "bad") : ""}`;
-    element.textContent = result ? EXIT_TEXT[result.reason](result) : "Todavía no se ha insertado ningún boleto.";
+    element.textContent = result ? EXIT_TEXT[result.reason](result) : "";
     document.querySelectorAll("#reasons tr").forEach((row) => {
       row.classList.toggle("current", Boolean(result) && row.dataset.reason === result.reason);
     });
@@ -514,13 +621,16 @@
   $("btn-exit").addEventListener("click", exit);
   $("btn-reset").addEventListener("click", reset);
   $("link-forge").addEventListener("click", toggleForgery);
-  slider.addEventListener("input", renderAll);
+  slider.addEventListener("input", () => {
+    renderAll();
+    sendMinutes();
+  });
   $("phone-screen").addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (action === "pay") startPayment();
     if (action === "confirm") confirmPayment();
     if (action === "cancel") {
-      state.phone = { screen: "page" };
+      state.phone = { screen: "back" };
       renderAll();
     }
   });

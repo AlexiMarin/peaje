@@ -16,12 +16,13 @@
 [hidden] { display: none !important; }
 
 body { margin: 0; background: #fff; color: var(--ink); font: 19px/1.6 var(--serif); }
-article { max-width: 40rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+article { max-width: 40rem; margin: 0 auto; padding: 1.25rem 1.25rem 4rem; }
 
-h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 1rem; font-weight: 700; }
+h1 { font-size: 1.7rem; line-height: 1.2; margin: 0 0 .3rem; font-weight: 700; }
 h2 { font-size: 1.3rem; margin: 2.6rem 0 .6rem; font-weight: 700; }
 p { margin: 0 0 1rem; }
-.lede { font-size: 1.1rem; }
+.lede { margin: 0 0 .6rem; }
+.simulation { font: .8rem/1.45 var(--sans); border: 1px solid var(--ink); border-radius: 3px; padding: .45rem .7rem; margin: 0; }
 a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
 code { font: .82em var(--mono); }
@@ -33,7 +34,22 @@ figcaption b { color: var(--ink); font-weight: 600; }
 .placeholder { font: .9rem var(--sans); color: var(--muted); text-align: center; padding: 3rem 0; margin: 0; border: 1px dashed var(--line); }
 
 /* Figure 1 is wider than the text column on large screens. */
-figure.wide { margin-left: calc(50% - min(30rem, 50vw - 1.25rem)); margin-right: calc(50% - min(30rem, 50vw - 1.25rem)); }
+figure.wide { margin-left: calc(50% - min(37rem, 50vw - 1.25rem)); margin-right: calc(50% - min(37rem, 50vw - 1.25rem)); }
+
+/* The whole flow fits in one screen: lot, ticket and phone side by side. */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 220px 270px; gap: 1.5rem; align-items: start; margin-top: 1.1rem; }
+.stage-ticket .placeholder { padding: 7rem 1rem; }
+.stage-note { font: .78rem/1.4 var(--sans); color: var(--muted); margin: .5rem 0 0; }
+.stage .result { font-size: .9rem; margin: .7rem 0 0; }
+@media (max-width: 1000px) {
+  .stage { grid-template-columns: 220px minmax(0, 300px); justify-content: center; }
+  .stage-lot { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .stage { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; }
+  .stage-ticket, .stage-phone { display: flex; flex-direction: column; align-items: center; }
+  .stage-ticket .placeholder { padding: 2rem 1rem; align-self: stretch; }
+}
 
 button {
   font: .9rem var(--sans); color: var(--ink); background: #fff; cursor: pointer;
@@ -112,9 +128,6 @@ button.text { border: 0; padding: .35rem .2rem; text-decoration: underline; text
 
 /* --- Ticket ------------------------------------------------------------------------------ */
 
-#fig-ticket, #fig-pay { display: flex; flex-direction: column; align-items: center; }
-#fig-ticket figcaption, #fig-pay figcaption { align-self: stretch; }
-#fig-ticket .placeholder { align-self: stretch; }
 .ticket {
   position: relative; width: 220px; padding: .9rem .9rem 1rem; background: #fff;
   border: 1px solid #bbb; font: .74rem/1.5 var(--mono);
@@ -124,7 +137,7 @@ button.text { border: 0; padding: .35rem .2rem; text-decoration: underline; text
 .ticket dl { display: grid; grid-template-columns: auto 1fr; gap: .1rem .6rem; margin: .6rem 0; }
 .ticket dt { color: var(--muted); }
 .ticket dd { margin: 0; text-align: right; }
-.qr { width: 160px; margin: 0 auto; }
+.qr { width: 188px; margin: 0 auto; }
 .qr svg { display: block; width: 100%; height: auto; }
 .ticket-foot { text-align: center; margin: .3rem 0 0; color: var(--muted); font-size: .68rem; }
 .stamp {
@@ -138,7 +151,7 @@ button.text { border: 0; padding: .35rem .2rem; text-decoration: underline; text
 /* --- Payment page: same look as backend/src/peaje/pagos/pages.py ------------------------- */
 
 .device {
-  width: 300px; min-height: 420px; border: 1px solid #bbb; border-radius: 18px; padding: 1rem 1.1rem 1.2rem;
+  width: 270px; min-height: 360px; border: 1px solid #bbb; border-radius: 18px; padding: .9rem 1rem 1rem;
   font: 15px/1.4 var(--sans); color: #111; display: flex; flex-direction: column;
 }
 .device .url { font: .68rem var(--mono); color: var(--muted); border-bottom: 1px solid #eee; padding-bottom: .5rem; margin: 0 0 1.2rem;
@@ -157,6 +170,8 @@ button.text { border: 0; padding: .35rem .2rem; text-decoration: underline; text
   background: #111; color: #fff; font: 600 1rem var(--sans);
 }
 .device .pay:hover { background: #333; }
+.device a.pay { display: block; text-align: center; text-decoration: none; }
+.device .second { margin-top: .5rem; width: 100%; padding: .6rem; border-radius: .75rem; }
 .device .cancel { margin-top: .4rem; border: 0; background: none; color: #666; text-decoration: underline; }
 .device .provider { font-weight: 700; margin: 0 0 1rem; }
 .device .line { display: flex; justify-content: space-between; border-top: 1px solid #eee; padding: .6rem 0; font-size: .9rem; }
