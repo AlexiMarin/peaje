@@ -20,16 +20,29 @@ import json
 import os
 import pathlib
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import webbrowser
+from collections.abc import Callable
 from html import escape
 from typing import Protocol
 
 BAUD = 115200
 PORT_HINTS = ("usbserial", "usbmodem", "slab", "wchusb", "ttyusb", "ttyacm")
 SAME_QR_SECONDS = 3  # a ticket must leave the camera this long before it is read again
+BANNER_SECONDS = 4  # minimum time the answer stays on the exit screen
+GREEN, RED = (60, 140, 20), (40, 30, 200)  # BGR
+# Text for each reason of core. OpenCV fonts have no accents.
+BANNERS = {
+    "paid": ("ACEPTADO", "Pago confirmado. Buen viaje"),
+    "free": ("ACEPTADO", "Sin costo. Buen viaje"),
+    "not_paid": ("NO PAGADO", "Escanea el QR de tu boleto y paga con CoDi"),
+    "grace_expired": ("NO ACEPTADO", "Se acabo el tiempo para salir"),
+    "already_used": ("NO ACEPTADO", "Este boleto ya se uso"),
+    "invalid_ticket": ("NO ACEPTADO", "No reconocemos este boleto"),
+}
 OUTPUT = pathlib.Path(__file__).parent / "boletos"
 
 
@@ -95,7 +108,7 @@ class SerialBarrier:
         """Read lines until the expected one arrives."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            if self.serial.readline().decode(errors="replace").strip() == expected:
+            if self.serial.readline().decode(errors="replace").strip("\0 \r\n") == expected:
                 return True
         return False
 
@@ -108,16 +121,32 @@ class SerialBarrier:
             print("Aviso: el ESP32 no confirmó la orden.")
 
 
-def check_out(qr: str, barrier: Barrier | None) -> dict:
-    """Ask core about a scanned QR and move the barrier."""
+def check_out(qr: str, barrier: Barrier | None, show: Callable[[dict], None]) -> None:
+    """Ask core about a scanned QR, show the answer and move the barrier."""
     try:
         result = call_core("/exit", {"qr": qr, "stationId": "salida-1"})
     except (urllib.error.URLError, TimeoutError) as error:
         result = {"open": False, "reason": f"core no responde: {error}"}
     print(f"{time.strftime('%H:%M:%S')}  {'ABRE' if result['open'] else 'NO ABRE'}  {result['reason']}")
+    show(result)
     if barrier:
         barrier.apply(result)
-    return result
+
+
+def draw_banner(frame, result: dict) -> None:
+    """Write core's answer over the camera picture: green if it opens, red if not."""
+    import cv2
+
+    title, detail = BANNERS.get(result["reason"], ("NO DISPONIBLE", "Intenta de nuevo"))
+    height, width = frame.shape[:2]
+    cv2.rectangle(frame, (0, 0), (width, int(height * 0.3)), GREEN if result["open"] else RED, cv2.FILLED)
+    for text, share, baseline in ((title, 0.6, 0.15), (detail, 0.8, 0.26)):
+        thickness = max(2, round(width / (250 if text == title else 640)))
+        unit = cv2.getTextSize(text, cv2.FONT_HERSHEY_DUPLEX, 1, thickness)[0]
+        scale = min(width * share / unit[0], height * (0.1 if text == title else 0.05) / unit[1])
+        left = int((width - unit[0] * scale) / 2)
+        cv2.putText(frame, text, (left, int(height * baseline)), cv2.FONT_HERSHEY_DUPLEX, scale, (255, 255, 255),
+                    thickness, cv2.LINE_AA)
 
 
 def entrance(count: int) -> None:
@@ -152,14 +181,29 @@ def exit_lane(barrier: Barrier | None, camera_index: int) -> None:
         sys.exit("No pude abrir la cámara. Da permiso a la terminal en Ajustes > Privacidad y seguridad > Cámara.")
     detector = cv2.QRCodeDetector()
     last_qr, last_seen = "", 0.0
+    answer: dict | None = None
+    answered = 0.0
+    worker: threading.Thread | None = None
+
+    def show(result: dict) -> None:
+        nonlocal answer, answered
+        answer, answered = result, time.monotonic()
+
     print("Muestra el boleto a la cámara. Tecla q en la ventana para salir.")
     while True:
         ok, frame = camera.read()
         if not ok:
             sys.exit("La cámara dejó de responder.")
-        cv2.imshow("Salida", frame)
+        busy = worker is not None and worker.is_alive()
+        screen = frame.copy()
+        if answer and (busy or time.monotonic() - answered < BANNER_SECONDS):
+            draw_banner(screen, answer)
+        cv2.imshow("Salida", screen)
         if cv2.waitKey(1) & 0xFF == ord("q"):
             return
+        if busy:  # one car at a time: nothing is read until the barrier finishes
+            last_seen = time.monotonic()
+            continue
         try:
             qr = detector.detectAndDecode(frame)[0]
         except cv2.error:  # some partial codes make the decoder fail
@@ -167,9 +211,9 @@ def exit_lane(barrier: Barrier | None, camera_index: int) -> None:
         if not qr:
             continue
         if qr != last_qr or time.monotonic() - last_seen > SAME_QR_SECONDS:
-            check_out(qr, barrier)
-            for _ in range(10):  # drop frames buffered while the barrier moved
-                camera.grab()
+            answer = None
+            worker = threading.Thread(target=check_out, args=(qr, barrier, show), daemon=True)
+            worker.start()
         last_qr, last_seen = qr, time.monotonic()
 
 
