@@ -1,9 +1,10 @@
 # Peaje: paga tu estacionamiento con CoDi®
 
 Escaneas el QR de tu boleto, escribes tu celular, aceptas el cobro con CoDi en la app de tu banco y la pluma de la
-salida se abre. Sin descargar una
-app, sin registrar una tarjeta y sin comisión para el estacionamiento. Los cobros usan la
-[API de pey](https://docs.pey.mx).
+salida se abre. Sin descargar una app, sin registrar una tarjeta y sin comisión para el estacionamiento.
+
+**La tarifa es dinámica:** el QR no lleva un precio. El monto se calcula según el tiempo que llevas dentro, al abrir la
+página y otra vez al pagar, y con ese monto se crea el cobro en la [API de pey](https://docs.pey.mx).
 
 **[Demo en el navegador (simulación)](https://hackaton-peaje.aleximarin.com)** ·
 **[Prueba un boleto real](#prueba-un-boleto-real)** · **[Pagos reales](#pagos-reales)** · **[Video (2 min)](https://youtu.be/sMNXIJ7Q8LA)**
@@ -101,7 +102,11 @@ Todo en AWS para el video: la laptop hace de estación de entrada y salida contr
 4. **Webhook** `POST pagos/webhooks/pey` → firma Standard Webhooks (5 min de tolerancia), idempotente por `webhook-id`; marca pagado. Un segundo pago queda registrado como `ticket paid twice, refund needed`.
 5. **Salida** `POST core/exit {qr}` → abre si está en minutos gratis, o pagado y dentro de la gracia. Un solo uso por boleto. Responde `{open, reason}`: `free`, `paid`, `not_paid`, `grace_expired`, `already_used`, `invalid_ticket` o `pagos_unavailable`.
 
-## Tarifa
+## Tarifa dinámica
+
+El boleto solo lleva su id y la hora de entrada, firmados. `pagos` calcula el monto con la hora actual cada vez que se abre la
+página y de nuevo al presionar **Pagar**, así que el mismo QR cobra más si pasa más tiempo. Una solicitud ya enviada
+conserva su monto mientras está vigente, para que nadie pague dos veces.
 
 Por defecto: 15 min gratis; luego $20 por hora o fracción contando desde el minuto 0; máximo $200 por cada 24 h. Configurable con variables de Terraform o en `.env`.
 
