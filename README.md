@@ -6,7 +6,7 @@ app, sin registrar una tarjeta y sin comisión para el estacionamiento. Los cobr
 [API de pey](https://docs.pey.mx).
 
 **[Demo en el navegador (simulación)](https://hackaton-peaje.aleximarin.com)** ·
-**[Prueba un boleto real](#prueba-un-boleto-real)** · **Video: pendiente**
+**[Prueba un boleto real](#prueba-un-boleto-real)** · **[Pagos reales](#pagos-reales)** · **Video: pendiente**
 
 ## Por qué es distinto
 
@@ -42,7 +42,11 @@ Los pagos son reales. También se puede simular el pago sin cobrar nada.
 
 ## Pagos reales
 
-Pendiente: aquí van la fecha, el monto y el id de transacción de los cobros hechos con CoDi.
+Cobrados con CoDi desde la app de un banco, con una API key de producción de pey (pey no tiene sandbox). Hora de Tijuana.
+
+| Fecha | Cómo | Tarifa | Cobrado | Resultado | Transacción de pey |
+|---|---|---|---|---|---|
+| 15 dic 2026, 17:21 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…YCWZT` |
 
 ## Dos piezas separadas
 
