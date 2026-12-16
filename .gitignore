@@ -16,6 +16,9 @@ config.local.mk
 .env.*
 !.env.example
 
+# Printed tickets
+estacion/boletos/
+
 # Local SQLite databases
 *.db
 *.db-journal
