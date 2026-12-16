@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Peaje: cómo funciona</title>
+  <link rel="stylesheet" href="css/demo.css">
+</head>
+<body>
+<article>
+  <header>
+    <h1>Peaje</h1>
+    <p class="lede">
+      Un estacionamiento sin cajero. La entrada imprime un boleto con un QR, el cliente paga desde su celular y la
+      pluma de la salida abre sola si el boleto está pagado. Esta página simula las tres partes con las mismas reglas
+      que el sistema real.
+    </p>
+  </header>
+
+  <figure class="wide" id="fig-lot">
+    <div class="scene-fit" id="scene-fit">
+      <div class="scene" aria-label="Estacionamiento: entrada a la izquierda, salida a la derecha">
+        <div class="kiosk entry-kiosk">
+          <div class="kiosk-screen" id="entry-screen" aria-live="polite">Bienvenido</div>
+          <div class="kiosk-light" id="entry-light"></div>
+          <div class="kiosk-slot"></div>
+          <div class="kiosk-label">ENTRADA</div>
+        </div>
+        <div class="gate entry-gate"><div class="arm" id="entry-arm"></div><div class="post"></div></div>
+
+        <div class="kiosk exit-kiosk">
+          <div class="kiosk-screen" id="exit-screen" aria-live="polite">Inserte su boleto</div>
+          <div class="kiosk-light" id="exit-light"></div>
+          <div class="kiosk-slot"></div>
+          <div class="kiosk-label">SALIDA</div>
+        </div>
+        <div class="gate exit-gate"><div class="arm" id="exit-arm"></div><div class="post"></div></div>
+
+        <div class="road"></div>
+
+        <div class="car" id="car" data-at="away" aria-hidden="true">
+          <svg viewBox="0 0 160 70" class="car-svg">
+            <path class="body" d="M8 46 Q6 34 18 31 L44 27 Q56 10 78 9 L104 9 Q120 10 132 27 L148 31 Q156 34 155 46 L155 52 Q155 56 150 56 L12 56 Q8 56 8 52 Z"/>
+            <path class="glass" d="M52 28 Q62 15 78 14 L92 14 L92 28 Z"/>
+            <path class="glass" d="M97 14 L104 14 Q117 15 126 28 L97 28 Z"/>
+            <g class="wheel" transform="translate(40 56)"><circle r="12"/><circle class="hub" r="5"/></g>
+            <g class="wheel" transform="translate(124 56)"><circle r="12"/><circle class="hub" r="5"/></g>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button type="button" id="btn-arrive">Llega un carro</button>
+      <button type="button" id="btn-exit">Insertar boleto en la salida</button>
+      <button type="button" class="text" id="btn-reset">Empezar de nuevo</button>
+    </div>
+    <div class="time">
+      <label for="time">Tiempo dentro</label>
+      <input type="range" id="time" min="0" max="1500" step="1" value="0" disabled>
+      <output id="time-out" for="time">—</output>
+    </div>
+    <figcaption id="fig-lot-caption">
+      Presiona <b>Llega un carro</b>. Después mueve el control para que pase el tiempo.
+    </figcaption>
+  </figure>
+
+  <h2>El boleto</h2>
+  <p>
+    Al llegar, el conductor presiona el botón de la <b>entrada</b> y la máquina imprime un boleto. El QR no es un
+    folio: es una dirección que lleva el id del boleto y la hora de entrada, firmados con HMAC&#8209;SHA256. La
+    máquina no necesita internet para emitirlo.
+  </p>
+
+  <figure id="fig-ticket">
+    <p class="placeholder" id="ticket-empty">Aquí aparecerá el boleto.</p>
+    <div class="ticket" id="ticket" hidden>
+      <div class="ticket-head"><b>PEAJE</b><span>Estacionamiento</span></div>
+      <dl>
+        <dt>Boleto</dt><dd id="t-id">—</dd>
+        <dt>Entrada</dt><dd id="t-entry">—</dd>
+        <dt>Caseta</dt><dd>entrada-1</dd>
+      </dl>
+      <div class="qr" id="t-qr"></div>
+      <p class="ticket-foot">Escanea para pagar</p>
+      <div class="stamp" id="t-stamp" hidden></div>
+    </div>
+    <figcaption>
+      El QR es real; puedes escanearlo, aunque la dirección no existe. Prueba a
+      <a href="#fig-ticket" id="link-forge">cambiar la hora de entrada</a> del boleto.
+    </figcaption>
+  </figure>
+
+  <p>
+    Quien quiera pagar menos podría reimprimir el boleto con una hora de entrada más reciente. Sin la llave no puede
+    recalcular la firma, así que tanto la página de pago como la salida lo rechazan.
+  </p>
+
+  <h2>El pago</h2>
+  <p>
+    Escanear el QR abre esta página en el celular. El monto se calcula con la hora que viene firmada en el boleto, así
+    que el servidor de pagos no tiene que consultar la base de datos del estacionamiento. Al presionar <b>Pagar</b> se
+    crea un link de pago de pey; cuando pey confirma el pago, avisa al servidor con un webhook.
+  </p>
+
+  <figure id="fig-pay">
+    <div class="device" id="phone-screen" aria-live="polite"></div>
+    <figcaption>La página de pago como la ve el cliente. El checkout de pey está simulado.</figcaption>
+  </figure>
+
+  <h2>La salida</h2>
+  <p>
+    En la <b>salida</b>, el lector manda el QR al servidor local, que decide si abre la pluma. Después de pagar hay
+    <span id="grace-minutes">15</span> minutos para salir, y cada boleto sirve una sola vez.
+  </p>
+
+  <p class="result" id="exit-result" aria-live="polite">Todavía no se ha insertado ningún boleto.</p>
+
+  <table class="reasons">
+    <thead><tr><th>Respuesta</th><th>Cuándo</th><th>Pluma</th></tr></thead>
+    <tbody id="reasons">
+      <tr data-reason="free"><td><code>free</code></td><td>Sigue dentro de los minutos gratis</td><td>abre</td></tr>
+      <tr data-reason="paid"><td><code>paid</code></td><td>Pagado y dentro del tiempo para salir</td><td>abre</td></tr>
+      <tr data-reason="not_paid"><td><code>not_paid</code></td><td>Debe dinero y no ha pagado</td><td>no abre</td></tr>
+      <tr data-reason="grace_expired"><td><code>grace_expired</code></td><td>Pagó, pero se le pasó el tiempo para salir</td><td>no abre</td></tr>
+      <tr data-reason="already_used"><td><code>already_used</code></td><td>El boleto ya se usó para salir</td><td>no abre</td></tr>
+      <tr data-reason="invalid_ticket"><td><code>invalid_ticket</code></td><td>La firma no coincide</td><td>no abre</td></tr>
+    </tbody>
+  </table>
+
+  <h2>La tarifa</h2>
+  <p id="tariff-text"></p>
+
+  <details>
+    <summary>Peticiones entre servicios</summary>
+    <p class="small">Lo que se mandarían el ESP32, core, pagos y pey en producción, de lo más reciente a lo más antiguo.</p>
+    <ol class="log" id="log"></ol>
+  </details>
+
+  <footer>
+    <p>
+      Esta página no usa librerías ni manda nada a internet. El QR y la firma se generan con código escrito para ella
+      (<code>js/qr.js</code> y <code>js/hmac.js</code>), y la llave de firma cambia cada vez que la recargas.
+    </p>
+  </footer>
+</article>
+
+<script src="js/hmac.js"></script>
+<script src="js/qr.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
