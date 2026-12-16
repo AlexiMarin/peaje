@@ -1,0 +1,71 @@
+# Production layout: everything runs on one small server in the parking lot (mini PC / Raspberry Pi).
+#
+#   [entry ESP32] --LAN--> core:8080 /tickets        (no internet needed to issue tickets)
+#   [exit  ESP32] --LAN--> core:8080 /exit  --> pagos /internal/tickets/{id}
+#   customer phone / pey --internet--> tunnel --> pagos:8080
+#
+# pagos needs to be reachable from the internet (customers' phones and pey webhooks). The `tunnel` profile
+# publishes it with a Cloudflare Tunnel, so no public IP or open ports are needed at the parking lot.
+
+name: peaje
+
+services:
+  core:
+    image: peaje-core:${PEAJE_TAG:-latest}
+    build:
+      context: ../../backend
+      target: core
+    restart: unless-stopped
+    ports:
+      - "8080:8080"   # devices on the LAN
+    environment:
+      STATION_KEY: ${STATION_KEY:?set STATION_KEY in .env}
+      TICKET_SIGNING_KEY: ${TICKET_SIGNING_KEY:?set TICKET_SIGNING_KEY in .env}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:?set INTERNAL_API_KEY in .env}
+      PAGOS_PUBLIC_URL: ${PAGOS_PUBLIC_URL:?set PAGOS_PUBLIC_URL in .env}
+      PAGOS_INTERNAL_URL: http://pagos:8080
+      TIMEZONE: ${TIMEZONE:-America/Tijuana}
+      EXIT_GRACE_MINUTES: ${EXIT_GRACE_MINUTES:-15}
+      TARIFF_FREE_MINUTES: ${TARIFF_FREE_MINUTES:-15}
+      TARIFF_FRACTION_MINUTES: ${TARIFF_FRACTION_MINUTES:-60}
+      TARIFF_FRACTION_CENTS: ${TARIFF_FRACTION_CENTS:-2000}
+      TARIFF_DAILY_MAX_CENTS: ${TARIFF_DAILY_MAX_CENTS:-20000}
+    volumes:
+      - core-data:/data
+
+  pagos:
+    image: peaje-pagos:${PEAJE_TAG:-latest}
+    build:
+      context: ../../backend
+      target: pagos
+    restart: unless-stopped
+    ports:
+      - "8081:8080"   # for local tests; in production only the tunnel reaches it
+    environment:
+      PUBLIC_BASE_URL: ${PAGOS_PUBLIC_URL}
+      TICKET_SIGNING_KEY: ${TICKET_SIGNING_KEY}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      PEY_API_KEY: ${PEY_API_KEY:?set PEY_API_KEY in .env}
+      PEY_WEBHOOK_SECRET: ${PEY_WEBHOOK_SECRET:?set PEY_WEBHOOK_SECRET in .env}
+      TIMEZONE: ${TIMEZONE:-America/Tijuana}
+      EXIT_GRACE_MINUTES: ${EXIT_GRACE_MINUTES:-15}
+      TARIFF_FREE_MINUTES: ${TARIFF_FREE_MINUTES:-15}
+      TARIFF_FRACTION_MINUTES: ${TARIFF_FRACTION_MINUTES:-60}
+      TARIFF_FRACTION_CENTS: ${TARIFF_FRACTION_CENTS:-2000}
+      TARIFF_DAILY_MAX_CENTS: ${TARIFF_DAILY_MAX_CENTS:-20000}
+    volumes:
+      - pagos-data:/data
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - pagos
+
+volumes:
+  core-data:
+  pagos-data:
