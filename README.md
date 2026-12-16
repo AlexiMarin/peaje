@@ -47,6 +47,7 @@ Cobrados con CoDi desde la app de un banco, con una API key de producción de pe
 | Fecha | Cómo | Tarifa | Cobrado | Resultado | Transacción de pey |
 |---|---|---|---|---|---|
 | 15 dic 2026, 17:21 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…YCWZT` |
+| 15 dic 2026, 17:36 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…QBRAC` |
 
 ## Dos piezas separadas
 
