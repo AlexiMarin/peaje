@@ -86,6 +86,7 @@ module "pagos" {
   routes = [
     "GET /t/{token}",
     "POST /t/{token}/pay",
+    "POST /t/{token}/qr",
     "POST /webhooks/pey",
     "GET /internal/tickets/{ticketId}",
     "POST /demo/tickets",

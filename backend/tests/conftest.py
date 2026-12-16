@@ -51,10 +51,18 @@ class FakePey:
         if method == "POST" and path == "/codi/pn":
             self.counter += 1
             return 200, json.dumps({"transactionId": f"01PN{self.counter:08d}", "codiId": "1" * 20}).encode()
+        if method == "POST" and path == "/codi/qr":
+            self.counter += 1
+            return 201, json.dumps({"id": f"qr{self.counter:08d}", "qrString": "{}", "qrImage": "aW1n"}).encode()
+        if method == "GET" and path.startswith("/transaction/codi/qr/"):
+            return 200, json.dumps({"items": self.transactions.get(path.rsplit("/", 1)[1], [])}).encode()
         if method == "GET" and path.startswith("/transaction/"):
             transaction_id = path.rsplit("/", 1)[1]
             return 200, json.dumps(self.transactions.get(transaction_id, {"status": "PENDING"})).encode()
         return 404, b"{}"
+
+    def qrs(self):
+        return [payload for _, path, payload in self.calls if path == "/codi/qr"]
 
     def requests(self):
         return [payload for _, path, payload in self.calls if path == "/codi/pn"]

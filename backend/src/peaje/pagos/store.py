@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS payment_requests (
     request_id TEXT PRIMARY KEY,
     ticket_id  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS qr_images (
+    request_id TEXT PRIMARY KEY,
+    image      TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS phone_requests (
     phone_hash TEXT NOT NULL,
     time_window INTEGER NOT NULL,
@@ -54,7 +59,7 @@ CREATE TABLE IF NOT EXISTS webhooks (
 
 
 class DynamoStore:
-    """Items ``payment#``, ``request#``, ``phone#``, ``webhook#`` and ``demo#`` + id, TTL ``expiresAt``."""
+    """Items ``payment#``, ``request#``, ``qr#``, ``phone#``, ``webhook#`` and ``demo#`` + id, TTL ``expiresAt``."""
 
     def __init__(self, table_name: str):
         """Use the given table."""
@@ -91,6 +96,15 @@ class DynamoStore:
         """Return the ticket a CoDi request was sent for, or None."""
         item = self.table.get_item(Key={"pk": f"request#{request_id}"}, ConsistentRead=True).get("Item")
         return item["ticketId"] if item else None
+
+    def save_qr_image(self, request_id: str, image: str, expires_at: int) -> None:
+        """Keep the PNG (base64) of a CoDi QR until it expires."""
+        self.table.put_item(Item={"pk": f"qr#{request_id}", "image": image, "expiresAt": expires_at})
+
+    def qr_image(self, request_id: str) -> str | None:
+        """Return the PNG (base64) of a CoDi QR, or None when the request is not a QR."""
+        item = self.table.get_item(Key={"pk": f"qr#{request_id}"}, ConsistentRead=True).get("Item")
+        return item["image"] if item else None
 
     def count_phone_request(self, phone_hash: str, window: int, window_seconds: int) -> int:
         """Count one more request to a phone in a time window and return the total."""
@@ -203,6 +217,18 @@ class SqliteStore:
             row = connection.execute("SELECT ticket_id FROM payment_requests WHERE request_id = ?",
                                      (request_id,)).fetchone()
         return row["ticket_id"] if row else None
+
+    def save_qr_image(self, request_id: str, image: str, expires_at: int) -> None:
+        """Keep the PNG (base64) of a CoDi QR until it expires."""
+        with closing(self._connect()) as connection:
+            connection.execute("DELETE FROM qr_images WHERE expires_at < ?", (int(time.time()),))
+            connection.execute("INSERT OR REPLACE INTO qr_images VALUES (?, ?, ?)", (request_id, image, expires_at))
+
+    def qr_image(self, request_id: str) -> str | None:
+        """Return the PNG (base64) of a CoDi QR, or None when the request is not a QR."""
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT image FROM qr_images WHERE request_id = ?", (request_id,)).fetchone()
+        return row["image"] if row else None
 
     def count_phone_request(self, phone_hash: str, window: int, window_seconds: int) -> int:
         """Count one more request to a phone in a time window and return the total."""

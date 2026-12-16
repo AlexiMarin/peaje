@@ -55,6 +55,27 @@ def create_payment_request(amount_cents: int, phone: str, concept: str, expirati
     return str(_request("POST", "/codi/pn", body)["transactionId"])
 
 
+def create_qr(amount_cents: int, concept: str, expiration: int, num_ref: str, metadata: dict) -> tuple[str, str]:
+    """Create a CoDi QR. Returns its id (Banxico IDC) and the PNG in base64."""
+    body = {
+        "amount": round(amount_cents / 100, 2),
+        "concept": concept,
+        "expiration": expiration,
+        "numRef": num_ref,
+        "generateImage": True,
+        "metadata": metadata,
+    }
+    answer = _request("POST", "/codi/qr", body)
+    if not answer.get("qrImage"):
+        raise PeyError(502, "NO_QR_IMAGE", "pey created the QR without its image.")
+    return str(answer["id"]), str(answer["qrImage"])
+
+
+def qr_transactions(qr_id: str) -> list[dict]:
+    """Return the latest transactions of a CoDi QR, newest first."""
+    return _request("GET", "/transaction/codi/qr/" + urllib.parse.quote(qr_id, safe="")).get("items") or []
+
+
 def get_transaction(transaction_id: str) -> dict:
     """Return a transaction with its status (PENDING or PAID)."""
     return _request("GET", "/transaction/" + urllib.parse.quote(transaction_id, safe=""))

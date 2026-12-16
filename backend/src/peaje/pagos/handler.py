@@ -4,6 +4,7 @@ In the AWS demo it is a Lambda; in production it can run as its own container (w
 
 - ``GET  /t/{token}``                 page the QR opens: fee and the phone number to charge; then waits for the payment.
 - ``POST /t/{token}/pay``             quotes again and sends the CoDi charge to the customer's bank app.
+- ``POST /t/{token}/qr``              quotes again and creates a CoDi QR to scan with any bank app.
 - ``POST /webhooks/pey``              pey events (Standard Webhooks signature, idempotent by webhook-id).
 - ``GET  /internal/tickets/{id}``     core asks whether a ticket is paid (Bearer internal key).
 - ``/demo/tickets``                   tickets for the public demo page; off unless ``DEMO_ENABLED=1``.
@@ -21,7 +22,7 @@ from peaje.common.errors import ApiError
 from peaje.common.router import Router
 from peaje.pagos import codi, demo, pages, pey, store, webhook_signing
 
-REQUEST_PAID = "codi.pn.payment_received"
+PAID_EVENTS = {"codi.pn.payment_received", "codi.qr.payment_received"}
 
 
 def public_base_url(event: dict) -> str:
@@ -68,7 +69,9 @@ def ticket_page(event: dict) -> dict:
     sent = record.get("requestAmountCents")
     if (codi.active_request(record, now) and apigw.query_parameter(event, "volver") != "1"
             and (sent == charge or demo.simulated_minutes(ticket.ticket_id) is None)):
-        return apigw.html(200, pages.waiting(ticket.token, tariff.format_cents(sent)))
+        image = store.get().qr_image(record["requestId"])
+        return apigw.html(200, pages.qr(ticket.token, tariff.format_cents(sent), image) if image
+                          else pages.waiting(ticket.token, tariff.format_cents(sent)))
     return _form(ticket, minutes, fee, charge)
 
 
@@ -109,6 +112,31 @@ def pay(event: dict) -> dict:
     return page
 
 
+def pay_with_qr(event: dict) -> dict:
+    """Create a CoDi QR with the current fee, and go back to the page that shows it and waits for the payment."""
+    ticket = _ticket(event)
+    if ticket is None:
+        return _not_found()
+
+    page = apigw.redirect(f"{public_base_url(event)}/t/{ticket.token}")
+    now = int(time.time())
+    minutes, fee = _quote(ticket, now)
+    record = store.get().get(ticket.ticket_id) or {}
+    if record.get("status") == store.PAID or fee <= 0:
+        return page
+
+    charge = tariff.charge_cents(fee, config.charge_divisor())
+    try:
+        codi.create_qr(ticket, record, charge, now)
+    except codi.TooManyRequests:
+        return _form(ticket, minutes, fee, charge, "Ya creamos varios QR para este boleto. Espera unos minutos.", 429)
+    except pey.PeyError as error:
+        log.error("codi qr failed", ticketId=ticket.ticket_id, status=error.status, code=error.code,
+                  detail=error.message)
+        return _form(ticket, minutes, fee, charge, "No pudimos crear el QR. Intenta de nuevo.", 502)
+    return page
+
+
 def pey_webhook(event: dict) -> dict:
     """Verify, deduplicate and apply a pey event. Errors answer 5xx so pey retries the delivery."""
     body = apigw.raw_body(event)
@@ -126,7 +154,7 @@ def pey_webhook(event: dict) -> dict:
         raise ApiError(400, "INVALID_JSON", "Invalid payload.") from exc
 
     event_type = str(payload.get("type") or "")
-    ticket_id = codi.ticket_of(payload) if event_type == REQUEST_PAID and payload.get("transactionId") else None
+    ticket_id = codi.ticket_of(payload) if event_type in PAID_EVENTS and payload.get("transactionId") else None
     result = "ignored"
     if ticket_id and ticket_token.is_ticket_id(ticket_id):
         result = codi.apply_payment(ticket_id, str(payload["transactionId"]), payload.get("amount"),
@@ -156,6 +184,7 @@ router = Router(
     {
         "GET /t/{token}": ticket_page,
         "POST /t/{token}/pay": pay,
+        "POST /t/{token}/qr": pay_with_qr,
         "POST /webhooks/pey": pey_webhook,
         "GET /internal/tickets/{ticketId}": ticket_status,
         "POST /demo/tickets": demo.create,

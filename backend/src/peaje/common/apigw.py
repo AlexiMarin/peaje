@@ -74,7 +74,8 @@ def html(status: int, page: str) -> dict:
         "headers": {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https:",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                                       "form-action 'self' https:",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         },

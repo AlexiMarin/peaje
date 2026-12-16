@@ -216,6 +216,78 @@ def test_second_payment_is_flagged_for_refund(env, fake_pey):
     assert signed_webhook(paid_event(body["ticketId"], "01PN2"), webhook_id="m2")[1]["result"] == "extra_payment"
 
 
+def click_qr(token):
+    return request(pagos.router, "POST", f"/t/{token}/qr", body="")
+
+
+def qr_event(ticket_id, qr_id="qr00000001", transaction_id="01QR1"):
+    return {**paid_event(ticket_id, transaction_id), "type": "codi.qr.payment_received", "codiQrId": qr_id}
+
+
+def test_pay_with_codi_qr(env, fake_pey):
+    token, body = issue(minutes_ago=70)
+    assert f'action="/t/{token}/qr"' in page(token)[1]
+    status, answer = click_qr(token)
+    assert status == 303 and answer["headers"]["Location"] == f"{PAGOS_URL}/t/{token}"
+    sent = fake_pey.qrs()[0]
+    assert sent["amount"] == 40.0 and sent["generateImage"] and sent["expiration"] >= 360
+    assert sent["metadata"] == {"ticketId": body["ticketId"]}
+
+    status, answer = request(pagos.router, "GET", f"/t/{token}")
+    assert 'src="data:image/png;base64,aW1n"' in answer["body"] and "$40.00" in answer["body"]
+    assert 'http-equiv="refresh"' in answer["body"]
+    assert "img-src data:" in answer["headers"]["Content-Security-Policy"]
+
+    event = {**qr_event("ignored"), "metadata": {}}  # found by the id of the QR
+    assert signed_webhook(event)[1]["result"] == "paid"
+    assert "Pagado" in page(token)[1]
+    click_qr(token)
+    assert len(fake_pey.qrs()) == 1
+    assert exit_gate(body["qr"])[1]["reason"] == "paid"
+
+
+def test_qr_payment_is_found_without_webhook(env, fake_pey, monkeypatch):
+    token, body = issue(minutes_ago=70)
+    click_qr(token)
+    monkeypatch.setattr(codi, "CHECK_EVERY_SECONDS", 1)
+    time.sleep(1.1)
+    assert "Pagado" not in page(token)[1]
+    fake_pey.transactions["qr00000001"] = [{"id": "01QR1", "status": "PAID", "amount": 40,
+                                            "datePaid": int(time.time())}]
+    assert "Pagado" in page(token)[1]
+    assert signed_webhook(qr_event(body["ticketId"]))[1]["result"] == "already_paid"
+    assert signed_webhook(qr_event(body["ticketId"], transaction_id="01QR2"), webhook_id="m2")[1]["result"] \
+        == "extra_payment"  # a QR can be paid twice
+
+
+def test_qr_is_reused_and_limited(env, fake_pey, monkeypatch):
+    monkeypatch.setattr(codi, "PHONE_WINDOW_SECONDS", 10**9)
+    token, _ = issue(minutes_ago=70)
+    assert click_qr(token)[0] == click_qr(token)[0] == 303
+    assert len(fake_pey.qrs()) == 1
+    monkeypatch.setattr(codi, "EXPIRATION_SECONDS", 0)
+    assert [click_qr(token)[0] for _ in range(6)] == [303] * 4 + [429] * 2
+
+
+def test_change_between_qr_and_phone(env, fake_pey):
+    token, _ = issue(minutes_ago=70)
+    click_qr(token)
+    assert 'name="phone"' in page(token, "?volver=1")[1]
+    click_pay(token)
+    html = page(token)[1]
+    assert "acepta el cobro" in html and "data:image" not in html
+    click_qr(token)
+    assert "data:image" in page(token)[1]
+
+
+def test_qr_errors(env, fake_pey):
+    assert click_qr("nope")[0] == 404
+    token, _ = issue(minutes_ago=70)
+    fake_pey.fail_next = 400
+    status, answer = click_qr(token)
+    assert status == 502 and "No pudimos crear el QR" in answer["body"]
+
+
 def test_webhook_rejects_bad_signature_and_old_timestamp(env, fake_pey):
     token, body = issue(minutes_ago=70)
     click_pay(token)
@@ -225,7 +297,7 @@ def test_webhook_rejects_bad_signature_and_old_timestamp(env, fake_pey):
 
 
 @pytest.mark.parametrize("change", [{"metadata": {"ticketId": "order-1"}}, {"metadata": {}},
-                                    {"type": "codi.qr.payment_received"}])
+                                    {"type": "payment_link.status_updated"}])
 def test_webhook_ignores_other_events(env, change):
     token, body = issue(minutes_ago=70)
     status, result = signed_webhook({**paid_event(body["ticketId"]), **change})

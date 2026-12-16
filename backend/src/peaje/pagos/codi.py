@@ -1,4 +1,4 @@
-"""CoDi payment requests: pey sends the charge to the customer's phone and they accept it in their bank's app.
+"""CoDi charges, in two ways: a request sent to the customer's phone, or a QR they scan with their bank's app.
 
 The phone number goes to pey and nowhere else: only a keyed hash is stored, to limit how many requests a number gets.
 """
@@ -15,12 +15,14 @@ EXPIRATION_SECONDS = 360  # the minimum pey accepts
 REPEAT_SECONDS = 30  # a double click does not send a second request
 PHONE_LIMIT = 3
 PHONE_WINDOW_SECONDS = 600
+QR_LIMIT = 5  # per ticket in the same window
+CONCEPT = "Estacionamiento Peaje"
 CHECK_EVERY_SECONDS = 15
 PAGE_POLL_SECONDS = 3
 
 
 class TooManyRequests(Exception):
-    """The phone number already got too many requests."""
+    """The phone number already got too many requests, or the ticket too many QR codes."""
 
 
 def normalize_phone(value: str) -> str | None:
@@ -47,13 +49,33 @@ def send(ticket: Ticket, record: dict, phone: str, amount_cents: int, now: int) 
     request_id = pey.create_payment_request(
         amount_cents=amount_cents,
         phone=phone,
-        concept="Estacionamiento Peaje",
+        concept=CONCEPT,
         expiration=EXPIRATION_SECONDS,
-        num_ref=str(int(ticket.ticket_id[:6], 16) % 10_000_000),
+        num_ref=_num_ref(ticket),
         metadata={"ticketId": ticket.ticket_id},
     )
     store.get().save_request(ticket.ticket_id, ticket.entered_at, request_id, amount_cents, phone_hash, now)
     log.info("codi request sent", ticketId=ticket.ticket_id, transactionId=request_id, amountCents=amount_cents)
+
+
+def create_qr(ticket: Ticket, record: dict, amount_cents: int, now: int) -> None:
+    """Create a CoDi QR for a ticket, or keep the current one. Raises TooManyRequests or pey.PeyError."""
+    if (active_request(record, now) and record.get("requestAmountCents") == amount_cents
+            and store.get().qr_image(record["requestId"])):
+        return
+    if store.get().count_phone_request(f"qr-{ticket.ticket_id}", now // PHONE_WINDOW_SECONDS,
+                                       PHONE_WINDOW_SECONDS) > QR_LIMIT:
+        raise TooManyRequests
+
+    qr_id, image = pey.create_qr(amount_cents=amount_cents, concept=CONCEPT, expiration=EXPIRATION_SECONDS,
+                                 num_ref=_num_ref(ticket), metadata={"ticketId": ticket.ticket_id})
+    store.get().save_qr_image(qr_id, image, now + EXPIRATION_SECONDS)
+    store.get().save_request(ticket.ticket_id, ticket.entered_at, qr_id, amount_cents, "", now)
+    log.info("codi qr created", ticketId=ticket.ticket_id, codiQrId=qr_id, amountCents=amount_cents)
+
+
+def _num_ref(ticket: Ticket) -> str:
+    return str(int(ticket.ticket_id[:6], 16) % 10_000_000)
 
 
 def check(ticket_id: str, record: dict, now: int) -> dict:
@@ -67,18 +89,21 @@ def check(ticket_id: str, record: dict, now: int) -> dict:
     if not CHECK_EVERY_SECONDS <= waited <= 2 * EXPIRATION_SECONDS or waited % CHECK_EVERY_SECONDS >= PAGE_POLL_SECONDS:
         return record
     try:
-        transaction = pey.get_transaction(record["requestId"])
+        if record.get("requestPhoneHash"):
+            transaction = {"id": record["requestId"], **pey.get_transaction(record["requestId"])}
+        else:  # a QR has its own id, and a transaction only when somebody pays it
+            transaction = next((t for t in pey.qr_transactions(record["requestId"]) if t.get("status") == "PAID"), {})
     except pey.PeyError as error:
         log.warning("pey check failed", ticketId=ticket_id, status=error.status, code=error.code)
         return record
     if transaction.get("status") != "PAID":
         return record
-    apply_payment(ticket_id, record["requestId"], transaction.get("amount"), transaction.get("datePaid"), now)
+    apply_payment(ticket_id, str(transaction["id"]), transaction.get("amount"), transaction.get("datePaid"), now)
     return store.get().get(ticket_id) or record
 
 
 def apply_payment(ticket_id: str, transaction_id: str, amount, paid_at, now: int) -> str:
-    """Mark a ticket as paid by a request. Idempotent; see ``store`` for the results."""
+    """Mark a ticket as paid by a transaction. Idempotent; see ``store`` for the results."""
     result = store.get().mark_paid(ticket_id, transaction_id, round(float(amount or 0) * 100), {transaction_id},
                                    int(paid_at or now))
     if result == "extra_payment":
@@ -87,8 +112,8 @@ def apply_payment(ticket_id: str, transaction_id: str, amount, paid_at, now: int
 
 
 def ticket_of(payload: dict) -> str | None:
-    """Return the ticket of a ``codi.pn.payment_received`` event: by its transaction, or by the metadata we sent."""
-    ticket_id = store.get().ticket_of_request(str(payload.get("transactionId") or ""))
+    """Return the ticket of a payment event: by the QR or request we created, or by the metadata we sent."""
+    ticket_id = store.get().ticket_of_request(str(payload.get("codiQrId") or payload.get("transactionId") or ""))
     if ticket_id:
         return ticket_id
     metadata = payload.get("metadata") or {}
