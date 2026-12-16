@@ -1,12 +1,54 @@
-# Peaje: backend
+# Peaje: paga tu estacionamiento con CoDi®
 
-Boleto con QR → página con tiempo y tarifa → botón **Pagar** → link de pago de pey → webhook marca el pago → la pluma abre.
+Escaneas el QR de tu boleto, escribes tu celular, aceptas el cobro con CoDi en la app de tu banco y la pluma de la
+salida se abre. Sin descargar una
+app, sin registrar una tarjeta y sin comisión para el estacionamiento. Los cobros usan la
+[API de pey](https://docs.pey.mx).
+
+**[Demo en el navegador (simulación)](https://hackaton-peaje.aleximarin.com)** ·
+**[Prueba un boleto real](#prueba-un-boleto-real)** · **Video: pendiente**
+
+## Por qué es distinto
+
+| | Cajero del estacionamiento | Apps de estacionamiento | **Peaje** |
+|---|---|---|---|
+| Descargar una app | No | Sí | **No**: la cámara del celular |
+| Crear cuenta | No | Sí | **No** |
+| Tarjeta | A veces no la aceptan | Hay que registrarla | **No**: CoDi desde la app de tu banco |
+| Comisión para el estacionamiento | Si cobra con tarjeta | Sí | **No** |
+
+## Se integra con la pluma que ya existe
+
+Peaje no es una pluma: es la capa de cobro. `POST /exit` responde si se abre y por qué, y eso lo puede usar cualquier
+equipo. Está pensado para tres casos:
+
+- **Estacionamiento con equipo instalado:** un relé en la entrada de apertura de la pluma actual.
+- **Proveedor o concesionario de plumas:** su controlador o su software llama a la API y sigue operando su equipo.
+- **Alianza con un operador:** Peaje agrega el pago con CoDi al servicio que ya da.
+
+El ESP32 de [`esp32-poc`](esp32-poc/pluma/pluma.ino) es firmware de ejemplo para la maqueta.
+**[Guía de integración →](INTEGRACION.md)**
+
+## Prueba un boleto real
+
+1. Abre la **[demo](https://hackaton-peaje.aleximarin.com)** y presiona **Llega un carro**: sale un boleto real.
+2. Mueve **Tiempo dentro** para que pase el tiempo y suba la tarifa.
+3. Escanea el QR con tu celular, escribe el número que tienes registrado en CoDi y presiona **Pagar**.
+4. Acepta el cobro en la app de tu banco. No hay comisión.
+5. La página detecta el pago sola. Presiona **Insertar boleto en la salida** y la pluma abre.
+
+La tarifa que se ve es representativa y se cobra mil veces menos: **$20.00 se cobran como $0.02** y $80.00 como $0.08.
+Los pagos son reales. También se puede simular el pago sin cobrar nada.
+
+## Pagos reales
+
+Pendiente: aquí van la fecha, el monto y el id de transacción de los cobros hechos con CoDi.
 
 ## Dos piezas separadas
 
 | | **core** | **pagos** (todo lo de pey) |
 |---|---|---|
-| Qué hace | Emite boletos firmados y decide si abre la pluma | Página del QR, links de pago de pey, webhooks |
+| Qué hace | Emite boletos firmados y decide si abre la pluma | Página del QR, cobros CoDi con pey, webhooks |
 | Dónde vive en producción | **Red local** del estacionamiento (Docker en una mini PC) | Internet (nube, o el mismo servidor con túnel) |
 | ¿Necesita internet? | No para emitir boletos. Solo en la salida, para preguntar a pagos si se pagó | Sí: la abren los celulares y la llama pey |
 | Imagen Docker | `peaje-core` (no contiene código de pey) | `peaje-pagos` |
@@ -48,14 +90,18 @@ Todo en AWS para el video: la laptop hace de estación de entrada y salida contr
 ## Flujo
 
 1. **Entrada** `POST core/tickets` → `{ticketId, qr}`. La impresora imprime `qr` con su comando QR nativo.
-2. **Escaneo** `GET pagos/t/{token}` → tiempo, tarifa y botón **Pagar**.
-3. **Pagar** `POST pagos/t/{token}/pay` → vuelve a cotizar, crea el payment link de pey (`clientReferenceId` = ticketId) y redirige (303). Reutiliza el link si el monto no cambió en 10 min.
+2. **Escaneo** `GET pagos/t/{token}` → página con tiempo, tarifa y un campo para el celular. Si ya está pagado o no debe nada, lo dice.
+3. **Pagar** `POST pagos/t/{token}/pay` → calcula la tarifa y manda la solicitud CoDi a la app del banco (`POST /codi/pn` de pey, con el ticketId en `metadata`). La página espera y cambia sola a pagado; si el webhook no llega, consulta la transacción a pey. Máximo 3 solicitudes por número cada 10 minutos, y el número no se guarda ni se escribe en los logs.
 4. **Webhook** `POST pagos/webhooks/pey` → firma Standard Webhooks (5 min de tolerancia), idempotente por `webhook-id`; marca pagado. Un segundo pago queda registrado como `ticket paid twice, refund needed`.
 5. **Salida** `POST core/exit {qr}` → abre si está en minutos gratis, o pagado y dentro de la gracia. Un solo uso por boleto. Responde `{open, reason}`: `free`, `paid`, `not_paid`, `grace_expired`, `already_used`, `invalid_ticket` o `pagos_unavailable`.
 
 ## Tarifa
 
 Por defecto: 15 min gratis; luego $20 por hora o fracción contando desde el minuto 0; máximo $200 por cada 24 h. Configurable con variables de Terraform o en `.env`.
+
+Para demos, `CHARGE_DIVISOR=1000` muestra la tarifa completa y cobra mil veces menos. `DEMO_ENABLED=1` deja que la landing
+emita boletos con tiempo simulado. Los dos vienen apagados y **no deben usarse en un estacionamiento real**: con la demo
+encendida, cualquiera puede obtener un boleto válido.
 
 ## Uso
 
@@ -69,16 +115,27 @@ make local-up                    # construye peaje-core y peaje-pagos y los leva
 
 # AWS
 cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+echo 'PROFILE = tu-perfil' > config.local.mk
 make tf-init && make apply
 make secrets                     # API key y webhook secret de pey → SSM
 make outputs                     # pey_webhook_url → portal.pey.mx
 make ticket                      # simula la entrada
 make exit QR=<url>               # simula la salida
+
+# Estación con pluma (laptop + ESP32 por USB)
+make pluma PUERTO=/dev/cu.usbserial-0001   # carga el firmware
+make entrada                     # emite un boleto y abre la página para imprimirlo
+make salida                      # lee el QR con la cámara y abre la pluma o la rechaza
+make salida ARGS='--pluma-url http://<controlador>/abrir'   # pluma con controlador en red
+
+# Landing (web_domain en terraform.tfvars y CLOUDFLARE_API_TOKEN en config.local.mk)
+make apply && make web
 ```
 
 ## Pendiente
 
-- Firmware ESP32 de entrada (impresora por UART) y salida (lector QR por UART + relé).
+- Adaptadores para controladores comerciales concretos, y probar con una pluma real (hoy solo con la maqueta).
+- Boletos que ya imprime otro proveedor: hoy el boleto tiene que emitirlo `POST /tickets`.
 - Pase de salida firmado para abrir sin internet en la salida.
-- Conciliación contra `GET /payment-link/{id}` de pey.
+- Conciliación en segundo plano: hoy se consulta `GET /transaction/{id}` de pey solo mientras la página está abierta.
 - Si se pasa la gracia, cobrar la diferencia en la página.
