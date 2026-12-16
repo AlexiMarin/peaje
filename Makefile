@@ -1,15 +1,19 @@
 -include config.local.mk
+export CLOUDFLARE_API_TOKEN
 
 STAGE ?= dev
 PROFILE ?=
 TAG ?= latest
 TF_DIR = infra/terraform
-TF = terraform -chdir=$(TF_DIR)
-AWS = aws $(if $(PROFILE),--profile $(PROFILE),)
+REGION ?= mx-central-1
+# Credentials come from the CLI: a profile that assumes a role cannot use the STS of an opt-in region.
+CREDENTIALS = $(if $(PROFILE),eval "$$(aws configure export-credentials --profile $(PROFILE) --format env)" &&,)
+TF = $(CREDENTIALS) terraform -chdir=$(TF_DIR)
+AWS = $(CREDENTIALS) aws --region $(REGION)
 SSM_PATH = /peaje/$(STAGE)
 COMPOSE = docker compose -f deploy/local/docker-compose.yml --env-file deploy/local/.env
 
-.PHONY: install test lint demo images local-up local-down local-logs tf-init plan apply destroy secrets outputs ticket exit
+.PHONY: install test lint demo images local-up local-down local-logs tf-init plan apply destroy secrets outputs web ticket exit entrada salida pluma
 
 install:
 	uv sync
@@ -66,6 +70,14 @@ secrets:
 outputs:
 	$(TF) output
 
+# Uploads the landing (demo/) and clears the CloudFront cache.
+web:
+	$(AWS) s3 sync demo "s3://$$($(TF) output -raw web_bucket)" --delete --exclude README.md --exclude '*.DS_Store' \
+		--cache-control "public, max-age=300"
+	$(AWS) cloudfront create-invalidation --paths '/*' \
+		--distribution-id "$$($(TF) output -raw web_distribution_id)" --query Invalidation.Status --output text
+	@$(TF) output -raw web_url; echo
+
 # Entry station: issues a ticket and prints the URL for the QR.
 ticket:
 	@curl -sS -X POST "$$($(TF) output -raw core_url)/tickets" \
@@ -77,3 +89,20 @@ exit:
 	@curl -sS -X POST "$$($(TF) output -raw core_url)/exit" \
 		-H "Authorization: Bearer $$($(TF) output -raw station_key)" \
 		-d '{"qr":"$(QR)","stationId":"salida-1"}'; echo
+
+# --- Laptop station: prints the QR, reads it with the camera and moves the barrier (ESP32 over USB) ---
+
+STATION = CORE_URL="$$($(TF) output -raw core_url)" STATION_KEY="$$($(TF) output -raw station_key)" \
+	uv run --script estacion/estacion.py
+
+# make entrada N=10 issues several tickets
+entrada:
+	@$(STATION) entrada -n $(or $(N),1)
+
+# make salida ARGS=--sin-pluma reads tickets without a barrier; ARGS='--pluma-url URL' uses a networked controller
+salida:
+	@$(STATION) salida $(ARGS)
+
+# Uploads the firmware: make pluma PUERTO=/dev/cu.usbserial-0001
+pluma:
+	arduino-cli compile --upload --fqbn esp32:esp32:esp32 --port $(PUERTO) esp32-poc/pluma
