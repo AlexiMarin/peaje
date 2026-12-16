@@ -6,7 +6,7 @@ app, sin registrar una tarjeta y sin comisión para el estacionamiento. Los cobr
 [API de pey](https://docs.pey.mx).
 
 **[Demo en el navegador (simulación)](https://hackaton-peaje.aleximarin.com)** ·
-**[Prueba un boleto real](#prueba-un-boleto-real)** · **[Pagos reales](#pagos-reales)** · **Video: pendiente**
+**[Prueba un boleto real](#prueba-un-boleto-real)** · **[Pagos reales](#pagos-reales)** · **[Video (2 min)](https://youtu.be/sMNXIJ7Q8LA)**
 
 ## Por qué es distinto
 
@@ -48,6 +48,7 @@ Cobrados con CoDi desde la app de un banco, con una API key de producción de pe
 |---|---|---|---|---|---|
 | 15 dic 2026, 17:21 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…YCWZT` |
 | 15 dic 2026, 17:36 | QR de la demo, solicitud al celular | $60.00 | $0.06 | Pagado; confirmado por el webhook firmado de pey | `01M9Y7…QBRAC` |
+| 15 dic 2026, 18:01 | Boleto de la estación, solicitud al celular; abrió la pluma con el ESP32 | $20.00 | $0.02 | Pagado; confirmado por el webhook firmado de pey | `01M9Y9…PZVD1` |
 
 ## Dos piezas separadas
 
